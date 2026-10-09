@@ -505,6 +505,22 @@
 	};
 };
 
+&iris {
+	status = "okay";
+
+	/*
+	 * VPU2 reads the encoder ARP buffer through the secure non-pixel stream
+	 * ID, which the hypervisor walks with VMID CP_NON_PIXEL's stage 2 (stock:
+	 * secure_non_pixel_cb, ARP at IOVA 0x257c0000). It must not share a
+	 * context bank with the HLOS stream IDs, so give it its own device.
+	 */
+	non-pixel {
+		iommus = <&apps_smmu 0x2184 0x400>;
+		memory-region = <&iris_arp_mem>;
+		qcom,iommu-vmid = <0xb>; /* QCOM_SCM_VMID_CP_NON_PIXEL */
+	};
+};
+
 &mdss {
 	status = "okay";
 };
@@ -614,6 +630,13 @@
 
 &remoteproc_adsp {
 	firmware-name = "qcom/sm8475/xiaomi/marble/adsp2.mdt";
+	status = "okay";
+};
+
+&ipa {
+	qcom,gsi-loader = "self";
+	memory-region = <&ipa_fw_mem>;
+	firmware-name = "qcom/sm8475/xiaomi/marble/ipa_fws.mdt";
 	status = "okay";
 };
 
@@ -764,6 +787,12 @@
 			};
 		};
 	};
+};
+
+&pm8350b_haptics {
+	qcom,vmax-microvolt = <1450000>;
+	qcom,lra-period-us = <5882>;
+	status = "okay";
 };
 
 &pm8350c_gpios {
