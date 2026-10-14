@@ -2,6 +2,8 @@
 // Copyright (c) 2022, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/cleanup.h>
+#include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
@@ -9,6 +11,7 @@
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include <linux/soundwire/sdw.h>
+#include <sound/control.h>
 #include <sound/jack.h>
 #include <linux/input-event-codes.h>
 #include "qdsp6/q6afe.h"
@@ -84,6 +87,8 @@ struct sc8280xp_snd_data {
 	struct snd_soc_jack dp_jack[8];
 	const struct qcom_snd_soc_common *priv;
 	bool jack_setup;
+	struct gpio_desc *speaker_earpiece;
+	struct mutex speaker_earpiece_lock; /* Serialize the physical route control. */
 };
 
 static inline int sc8280xp_get_mclk_freq(struct snd_pcm_hw_params *params)
@@ -108,6 +113,49 @@ static inline int sc8280xp_get_bclk_freq(struct snd_pcm_hw_params *params)
 			    params_channels(params),
 			    snd_pcm_format_width(params_format(params)));
 }
+
+/*
+ * Some boards share one amplifier between the loudspeaker and the earpiece
+ * and select the physical output with a GPIO. UCM drives the control.
+ */
+static int sc8280xp_earpiece_get(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *value)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct sc8280xp_snd_data *data = snd_soc_card_get_drvdata(card);
+	int state;
+
+	guard(mutex)(&data->speaker_earpiece_lock);
+	state = gpiod_get_value_cansleep(data->speaker_earpiece);
+	if (state < 0)
+		return state;
+	value->value.integer.value[0] = state;
+	return 0;
+}
+
+static int sc8280xp_earpiece_put(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *value)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct sc8280xp_snd_data *data = snd_soc_card_get_drvdata(card);
+	long requested = value->value.integer.value[0];
+	int state;
+
+	if (requested != 0 && requested != 1)
+		return -EINVAL;
+	guard(mutex)(&data->speaker_earpiece_lock);
+	state = gpiod_get_value_cansleep(data->speaker_earpiece);
+	if (state < 0)
+		return state;
+	if (state == requested)
+		return 0;
+	state = gpiod_set_value_cansleep(data->speaker_earpiece, requested);
+	return state ? state : 1;
+}
+
+static const struct snd_kcontrol_new sc8280xp_earpiece_control =
+	SOC_SINGLE_BOOL_EXT("Speaker Earpiece Switch", 0,
+			    sc8280xp_earpiece_get, sc8280xp_earpiece_put);
 
 static int sc8280xp_tdm_hw_params(struct snd_pcm_substream *substream,
 				  struct snd_pcm_hw_params *params)
@@ -503,6 +551,8 @@ static int sc8280xp_platform_probe(struct platform_device *pdev)
 	if (!data->priv)
 		return -ENODEV;
 
+	mutex_init(&data->speaker_earpiece_lock);
+
 	card->owner = THIS_MODULE;
 	card->dev = dev;
 	dev_set_drvdata(dev, card);
@@ -513,6 +563,15 @@ static int sc8280xp_platform_probe(struct platform_device *pdev)
 	card->num_dapm_routes = data->priv->num_dapm_routes;
 	card->controls = data->priv->controls;
 	card->num_controls = data->priv->num_controls;
+
+	data->speaker_earpiece = devm_gpiod_get_optional(dev, "speaker-earpiece", GPIOD_OUT_LOW);
+	if (IS_ERR(data->speaker_earpiece))
+		return dev_err_probe(dev, PTR_ERR(data->speaker_earpiece),
+				     "failed to get speaker-earpiece GPIO\n");
+	if (data->speaker_earpiece) {
+		card->controls = &sc8280xp_earpiece_control;
+		card->num_controls = 1;
+	}
 
 	ret = qcom_snd_parse_of(card);
 	if (ret)
