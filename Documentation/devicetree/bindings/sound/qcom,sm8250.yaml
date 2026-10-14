@@ -88,6 +88,12 @@ properties:
       - const: lpass_pri_tdm_ibit
       - const: lpass_quin_tdm_ibit
 
+  speaker-earpiece-gpios:
+    maxItems: 1
+    description:
+      GPIO controlling an amplifier output switch. The active state routes
+      the amplifier to the earpiece, and the inactive state to the speaker.
+
 patternProperties:
   ".*-dai-link$":
     description:
