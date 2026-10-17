@@ -517,7 +517,6 @@
 #define AW88261_VCAL_FACTOR		(1<<13)
 
 #define AW88261_START_RETRIES		(5)
-#define AW88261_START_WORK_DELAY_MS	(0)
 
 /* NOTE: 192000 has a reg value donwstream but not listed in datasheet */
 #define AW88261_RATES (SNDRV_PCM_RATE_8000_48000 | \
@@ -597,6 +596,8 @@ enum {
 enum {
 	AW88261_DEV_PW_OFF = 0,
 	AW88261_DEV_PW_ON,
+	/* powered up and configured, amplifier off: waits for the bit clock */
+	AW88261_DEV_PW_READY,
 };
 
 enum {
@@ -617,7 +618,6 @@ enum {
 struct aw88261 {
 	struct aw_device *aw_pa;
 	struct mutex lock;
-	struct delayed_work start_work;
 	struct gpio_desc *reset_gpio;
 	struct regmap *regmap;
 	struct aw_container *aw_cfg;
@@ -641,6 +641,8 @@ struct aw88261 {
 	unsigned int rxr_slotvld_mask;
 
 	bool phase_sync;
+	/* the trigger may sleep: the start is split between DAPM and unmute */
+	bool nonatomic;
 };
 
 #endif
