@@ -14,7 +14,6 @@
 #include <linux/bitops.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
-#include <linux/workqueue.h>
 #include <sound/soc.h>
 #include <sound/pcm_params.h>
 #include <sound/tlv.h>
@@ -162,7 +161,7 @@ static int aw88261_dev_configure_syspll(struct aw88261 *aw88261)
 	 * only confirm that the interface runs.
 	 */
 	if (aw_dev->chip_id == AW88263S_CHIP_ID)
-		return aw88261_dev_check_pll(aw_dev);
+		return 0;
 
 	/* Configure TDM slots (I2S is represented as no slots) */
 	ret = regmap_update_bits(aw_dev->regmap, AW88261_I2SCTRL2_REG,
@@ -221,12 +220,8 @@ static int aw88261_dev_configure_syspll(struct aw88261 *aw88261)
 		return ret;
 
 	/* The polarity of the bit clock (BCK) */
-	ret = regmap_update_bits(aw_dev->regmap, AW88261_SYSCTRL_REG,
+	return regmap_update_bits(aw_dev->regmap, AW88261_SYSCTRL_REG,
 			~AW88261_BCKINV_MASK, aw88261->bck_inv_value);
-	if (ret)
-		return ret;
-
-	return aw88261_dev_check_pll(aw_dev);
 }
 
 static int aw88261_dev_check_sysst(struct aw_device *aw_dev)
@@ -592,15 +587,15 @@ static int aw88261_dev_fw_update(struct aw88261 *aw88261)
 	return ret;
 }
 
-static int aw88261_dev_start(struct aw88261 *aw88261)
+/*
+ * First part of the start, which does not need the bit clock: power up and
+ * configure the I2S interface and the PLL. The amplifier stays powered down
+ * (AMPPD) and muted.
+ */
+static int aw88261_dev_power_up(struct aw88261 *aw88261)
 {
 	struct aw_device *aw_dev = aw88261->aw_pa;
 	int ret;
-
-	if (aw_dev->status == AW88261_DEV_PW_ON) {
-		dev_dbg(aw_dev->dev, "already power on");
-		return 0;
-	}
 
 	/* Ensure muted during bringup so clock settling noise is not heard */
 	aw88261_dev_mute(aw_dev, true);
@@ -611,8 +606,31 @@ static int aw88261_dev_start(struct aw88261 *aw88261)
 
 	ret = aw88261_dev_configure_syspll(aw88261);
 	if (ret) {
+		aw88261_dev_pwd(aw_dev, true);
+		return ret;
+	}
+
+	aw88261_reg_force_set(aw88261);
+
+	aw_dev->status = AW88261_DEV_PW_READY;
+
+	return 0;
+}
+
+/*
+ * Second part of the start, which needs the bit clock as the PLL locks to
+ * it: check the lock, enable the amplifier and the feedback, and unmute.
+ * On failure the device is left as aw88261_dev_power_up() left it.
+ */
+static int aw88261_dev_enable(struct aw88261 *aw88261)
+{
+	struct aw_device *aw_dev = aw88261->aw_pa;
+	int ret;
+
+	ret = aw88261_dev_check_pll(aw_dev);
+	if (ret) {
 		dev_dbg(aw_dev->dev, "pll check failed");
-		goto pll_check_fail;
+		return ret;
 	}
 
 	/* amppd on */
@@ -623,7 +641,11 @@ static int aw88261_dev_start(struct aw88261 *aw88261)
 	ret = aw88261_dev_check_sysst(aw_dev);
 	if (ret) {
 		dev_dbg(aw_dev->dev, "sysst check failed");
-		goto sysst_check_fail;
+		aw88261_dev_mute(aw_dev, true);
+		aw88261_dev_i2s_tx_enable(aw_dev, false);
+		aw88261_dev_clear_int_status(aw_dev);
+		aw88261_dev_amppd(aw_dev, true);
+		return ret;
 	}
 
 	/* enable tx feedback */
@@ -631,8 +653,6 @@ static int aw88261_dev_start(struct aw88261 *aw88261)
 
 	if (aw88261->amppd_st)
 		aw88261_dev_amppd(aw_dev, true);
-
-	aw88261_reg_force_set(aw88261);
 
 	/* close uls mute */
 	aw88261_dev_uls_hmute(aw_dev, false);
@@ -646,28 +666,12 @@ static int aw88261_dev_start(struct aw88261 *aw88261)
 	aw_dev->status = AW88261_DEV_PW_ON;
 
 	return 0;
-
-sysst_check_fail:
-	aw88261_dev_mute(aw_dev, true);
-	aw88261_dev_i2s_tx_enable(aw_dev, false);
-	aw88261_dev_clear_int_status(aw_dev);
-	aw88261_dev_amppd(aw_dev, true);
-pll_check_fail:
-	aw88261_dev_mute(aw_dev, true);
-	aw88261_dev_pwd(aw_dev, true);
-	aw_dev->status = AW88261_DEV_PW_OFF;
-
-	return ret;
 }
 
-static int aw88261_dev_stop(struct aw_device *aw_dev)
+/* Undo aw88261_dev_enable() */
+static void aw88261_dev_disable(struct aw_device *aw_dev)
 {
-	if (aw_dev->status == AW88261_DEV_PW_OFF) {
-		dev_info(aw_dev->dev, "already power off");
-		return 0;
-	}
-
-	aw_dev->status = AW88261_DEV_PW_OFF;
+	aw_dev->status = AW88261_DEV_PW_READY;
 
 	/* clear inturrupt */
 	aw88261_dev_clear_int_status(aw_dev);
@@ -685,6 +689,37 @@ static int aw88261_dev_stop(struct aw_device *aw_dev)
 
 	/* enable amppd */
 	aw88261_dev_amppd(aw_dev, true);
+}
+
+static int aw88261_dev_start(struct aw88261 *aw88261, bool enable)
+{
+	struct aw_device *aw_dev = aw88261->aw_pa;
+	int ret;
+
+	ret = aw88261_dev_power_up(aw88261);
+	if (ret || !enable)
+		return ret;
+
+	ret = aw88261_dev_enable(aw88261);
+	if (ret) {
+		aw88261_dev_pwd(aw_dev, true);
+		aw_dev->status = AW88261_DEV_PW_OFF;
+	}
+
+	return ret;
+}
+
+static int aw88261_dev_stop(struct aw_device *aw_dev)
+{
+	if (aw_dev->status == AW88261_DEV_PW_OFF) {
+		dev_dbg(aw_dev->dev, "already power off");
+		return 0;
+	}
+
+	if (aw_dev->status == AW88261_DEV_PW_ON)
+		aw88261_dev_disable(aw_dev);
+
+	aw_dev->status = AW88261_DEV_PW_OFF;
 
 	/* set power down */
 	aw88261_dev_pwd(aw_dev, true);
@@ -721,7 +756,7 @@ static int aw88261_reg_update(struct aw88261 *aw88261, bool force)
 	return ret;
 }
 
-static void aw88261_start_pa(struct aw88261 *aw88261)
+static void aw88261_start_pa(struct aw88261 *aw88261, bool enable)
 {
 	int ret, i;
 
@@ -732,7 +767,7 @@ static void aw88261_start_pa(struct aw88261 *aw88261)
 				"aw88261_reg_update failed, cnt:%d, ret:%d\n", i, ret);
 			continue;
 		}
-		ret = aw88261_dev_start(aw88261);
+		ret = aw88261_dev_start(aw88261, enable);
 		if (ret) {
 			dev_dbg(aw88261->aw_pa->dev,
 				"aw88261_dev_start failed, cnt:%d, ret:%d\n", i, ret);
@@ -746,24 +781,15 @@ static void aw88261_start_pa(struct aw88261 *aw88261)
 		dev_err(aw88261->aw_pa->dev, "start failure (%d)\n", ret);
 }
 
-static void aw88261_start(struct aw88261 *aw88261)
+static void aw88261_start(struct aw88261 *aw88261, bool enable)
 {
 	if (aw88261->aw_pa->fw_status != AW88261_DEV_FW_OK)
 		return;
 
-	if (aw88261->aw_pa->status == AW88261_DEV_PW_ON)
+	if (aw88261->aw_pa->status != AW88261_DEV_PW_OFF)
 		return;
 
-	aw88261_start_pa(aw88261);
-}
-
-static void aw88261_startup_work(struct work_struct *work)
-{
-	struct aw88261 *aw88261 =
-		container_of(work, struct aw88261, start_work.work);
-
-	guard(mutex)(&aw88261->lock);
-	aw88261_start(aw88261);
+	aw88261_start_pa(aw88261, enable);
 }
 
 static int aw88261_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
@@ -991,57 +1017,49 @@ static int aw88261_set_tdm_slot(struct snd_soc_dai *dai,
 	return 0;
 }
 
-static int aw88261_trigger(struct snd_pcm_substream *substream, int cmd,
+static int aw88261_startup(struct snd_pcm_substream *substream,
 			   struct snd_soc_dai *dai)
 {
 	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(dai->component);
 
-	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		aw88261->nonatomic = substream->pcm->nonatomic;
+
+	return 0;
+}
+
+static int aw88261_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
+{
+	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(dai->component);
+	struct aw_device *aw_dev = aw88261->aw_pa;
+	int ret;
+
+	/* No I2C in an atomic trigger: the start was completed from DAPM */
+	if (!aw88261->nonatomic)
 		return 0;
 
-	switch (cmd) {
-	case SNDRV_PCM_TRIGGER_START:
-	case SNDRV_PCM_TRIGGER_RESUME:
-	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
-		/*
-		 * The PLL locks only on a running interface, which the CPU
-		 * DAI starts at trigger. Start from process context, the
-		 * start retries while the clocks settle.
-		 */
-		queue_delayed_work(system_dfl_wq, &aw88261->start_work,
-				   msecs_to_jiffies(AW88261_START_WORK_DELAY_MS));
-		break;
-	default:
-		break;
+	guard(mutex)(&aw88261->lock);
+
+	if (mute) {
+		if (aw_dev->status == AW88261_DEV_PW_ON)
+			aw88261_dev_disable(aw_dev);
+	} else if (aw_dev->status == AW88261_DEV_PW_READY) {
+		ret = aw88261_dev_enable(aw88261);
+		if (ret)
+			dev_err(aw_dev->dev, "start failure (%d)\n", ret);
 	}
 
 	return 0;
 }
 
-/*
- * Unmuted at the end of the back end's prepare. Where the CPU DAI runs the
- * interface from prepare (QDSP6 AFE ports), start the amplifier here too:
- * a voice call's front end is only prepared, never triggered, and its back
- * end plays the call all the same. Where the interface only runs from
- * trigger, the start retries and the trigger queues it again.
- */
-static int aw88261_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
-{
-	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(dai->component);
-
-	if (!mute)
-		queue_delayed_work(system_dfl_wq, &aw88261->start_work,
-				   msecs_to_jiffies(AW88261_START_WORK_DELAY_MS));
-
-	return 0;
-}
-
 static const struct snd_soc_dai_ops aw88261_dai_ops = {
+	.startup = aw88261_startup,
 	.set_fmt = aw88261_set_fmt,
 	.hw_params = aw88261_hw_params,
 	.set_tdm_slot = aw88261_set_tdm_slot,
-	.trigger = aw88261_trigger,
 	.mute_stream = aw88261_mute_stream,
+	/* unmuted after the trigger of the CPU DAI, which may start the BCK */
+	.mute_unmute_on_trigger = true,
 	.no_capture_mute = 1,
 };
 
@@ -1143,8 +1161,10 @@ static int aw88261_profile_set(struct snd_kcontrol *kcontrol,
 	}
 
 	if (aw88261->aw_pa->status) {
+		bool enable = aw88261->aw_pa->status == AW88261_DEV_PW_ON;
+
 		aw88261_dev_stop(aw88261->aw_pa);
-		aw88261_start(aw88261);
+		aw88261_start(aw88261, enable);
 	}
 
 	return 1;
@@ -1210,12 +1230,17 @@ static int aw88261_playback_event(struct snd_soc_dapm_widget *w,
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(component);
 
-	/* The amplifier starts at trigger (aw88261_trigger). */
+	scoped_guard(mutex, &aw88261->lock)
 	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		/*
+		 * Some hosts only start the bit clock in their trigger: when
+		 * the trigger may sleep, the unmute completes the start there.
+		 */
+		aw88261_start(aw88261, !aw88261->nonatomic);
+		break;
 	case SND_SOC_DAPM_POST_PMD:
-		cancel_delayed_work_sync(&aw88261->start_work);
-		scoped_guard(mutex, &aw88261->lock)
-			aw88261_dev_stop(aw88261->aw_pa);
+		aw88261_dev_stop(aw88261->aw_pa);
 		break;
 	default:
 		break;
@@ -1228,7 +1253,7 @@ static const struct snd_soc_dapm_widget aw88261_dapm_widgets[] = {
 	 /* playback */
 	SND_SOC_DAPM_AIF_IN_E("AIF_RX", "Speaker_Playback", 0, 0, 0, 0,
 					aw88261_playback_event,
-					SND_SOC_DAPM_POST_PMD),
+					SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_OUTPUT("DAC Output"),
 
 	/* capture */
@@ -1374,7 +1399,6 @@ static int aw88261_codec_probe(struct snd_soc_component *component)
 	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(component);
 	int ret;
 
-	INIT_DELAYED_WORK(&aw88261->start_work, aw88261_startup_work);
 
 	ret = aw88261_request_firmware_file(aw88261);
 	if (ret)
@@ -1401,9 +1425,6 @@ static int aw88261_codec_probe(struct snd_soc_component *component)
 
 static void aw88261_codec_remove(struct snd_soc_component *component)
 {
-	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(component);
-
-	cancel_delayed_work_sync(&aw88261->start_work);
 }
 
 static const struct snd_soc_component_driver soc_codec_dev_aw88261 = {
