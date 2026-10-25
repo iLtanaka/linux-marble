@@ -602,6 +602,14 @@
 };
 
 /*
+ * Stock enables the PMK8350 RTC with its alarm. The firmware does not let
+ * HLOS set the time (no allow-set-time); the alarm is enough for RTC wake.
+ */
+&pmk8350_rtc {
+	status = "okay";
+};
+
+/*
  * Stock (qcom,gpu-pwrlevels) runs this A730v3 at 220..580 MHz only; the
  * inherited SM8475 table goes to 900 MHz at TURBO_L1, above this bin.
  */
