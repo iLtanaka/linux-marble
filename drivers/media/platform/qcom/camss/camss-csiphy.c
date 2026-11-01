@@ -156,7 +156,13 @@ static int csiphy_set_clock_rates_legacy(struct csiphy_device *csiphy)
 		struct camss_clock *clock = &csiphy->clock[i];
 
 		if (csiphy->rate_set[i]) {
-			u64 min_rate = link_freq / 4;
+			/*
+			 * D-PHY: a quarter of the DDR clock. C-PHY: the symbol
+			 * rate (twice the link frequency) times 16/7 bits per
+			 * symbol, divided by 32 as the Qualcomm camera kernel does.
+			 */
+			u64 min_rate = cphy ? div_u64(link_freq * 2 * 16, 7 * 32) :
+					      link_freq / 4;
 			long round_rate;
 
 			camss_add_clock_margin(&min_rate);
