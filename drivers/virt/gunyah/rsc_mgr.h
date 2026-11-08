@@ -135,8 +135,8 @@ struct gunyah_rm {
 	struct xarray call_xarray;
 	u32 next_seq;
 
-	unsigned char recv_msg[GUNYAH_RM_MSGQ_MSG_SIZE];
-	unsigned char send_msg[GUNYAH_RM_MSGQ_MSG_SIZE];
+	unsigned char recv_msg[GUNYAH_RM_MSGQ_MSG_SIZE] __aligned(16);
+	unsigned char send_msg[GUNYAH_RM_MSGQ_MSG_SIZE] __aligned(16);
 	struct mutex send_lock;
 	struct completion send_ready;
 	struct blocking_notifier_head nh;
