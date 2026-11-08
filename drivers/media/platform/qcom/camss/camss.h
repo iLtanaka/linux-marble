@@ -100,6 +100,7 @@ enum camss_version {
 	CAMSS_ELIZA,
 	CAMSS_KAANAPALI,
 	CAMSS_X1E80100,
+	CAMSS_8475,
 };
 
 enum icc_count {
