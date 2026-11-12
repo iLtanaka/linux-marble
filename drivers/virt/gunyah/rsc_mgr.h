@@ -137,6 +137,8 @@ struct gunyah_rm {
 
 	unsigned char recv_msg[GUNYAH_RM_MSGQ_MSG_SIZE] __aligned(16);
 	unsigned char send_msg[GUNYAH_RM_MSGQ_MSG_SIZE] __aligned(16);
+	/* Output structure of the native msgqueue_receive hypercall. */
+	unsigned char recv_out[32] __aligned(16);
 	struct mutex send_lock;
 	struct completion send_ready;
 	struct blocking_notifier_head nh;
