@@ -1142,6 +1142,7 @@ properties:
       - items:
           - enum:
               - nothing,pong
+              - xiaomi,marble
           - const: qcom,sm8475
 
       - items:
