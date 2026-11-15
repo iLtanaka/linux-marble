@@ -133,10 +133,15 @@ static void drm_mode_to_intf_timing_params(
 	if (phys_enc->hw_intf->cap->type != INTF_DP && timing->compression_en) {
 		struct drm_dsc_config *dsc =
 		       dpu_encoder_get_dsc_config(phys_enc->parent);
+		unsigned int link_bpp = dpu_encoder_get_link_bpp(phys_enc->parent);
 		s64 comp_ratio, width;
 
+		/* The DSI host sends the compressed stream at the depth of its format */
+		if (!link_bpp)
+			link_bpp = dsc->bits_per_component * 3;
+
 		width = drm_fixp_from_fraction(timing->width, 1);
-		comp_ratio = drm_fixp_from_fraction(mult_frac(100, dsc->bits_per_component * 3,
+		comp_ratio = drm_fixp_from_fraction(mult_frac(100, link_bpp,
 							      drm_dsc_get_bpp_int(dsc)), 100);
 		width = drm_fixp_div(width, comp_ratio);
 		timing->width = drm_fixp2int_ceil(width);

@@ -22,6 +22,11 @@ bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi)
 	return msm_dsi_host_is_wide_bus_enabled(msm_dsi->host);
 }
 
+unsigned int msm_dsi_get_link_bpp(struct msm_dsi *msm_dsi)
+{
+	return msm_dsi_host_get_link_bpp(msm_dsi->host);
+}
+
 static int dsi_get_phy(struct msm_dsi *msm_dsi)
 {
 	struct platform_device *pdev = msm_dsi->pdev;

@@ -302,6 +302,7 @@ bool msm_dsi_is_bonded_dsi(struct msm_dsi *msm_dsi);
 bool msm_dsi_is_master_dsi(struct msm_dsi *msm_dsi);
 bool msm_dsi_boot_stream(struct msm_dsi *msm_dsi);
 bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi);
+unsigned int msm_dsi_get_link_bpp(struct msm_dsi *msm_dsi);
 struct drm_dsc_config *msm_dsi_get_dsc_config(struct msm_dsi *msm_dsi);
 const char *msm_dsi_get_te_source(struct msm_dsi *msm_dsi);
 bool msm_dsi_can_set_refresh(struct msm_dsi *msm_dsi,
@@ -346,6 +347,10 @@ static inline bool msm_dsi_boot_stream(struct msm_dsi *msm_dsi)
 static inline bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi)
 {
 	return false;
+}
+static inline unsigned int msm_dsi_get_link_bpp(struct msm_dsi *msm_dsi)
+{
+	return 0;
 }
 
 static inline struct drm_dsc_config *msm_dsi_get_dsc_config(struct msm_dsi *msm_dsi)

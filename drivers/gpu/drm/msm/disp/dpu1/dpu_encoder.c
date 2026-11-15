@@ -293,6 +293,25 @@ bool dpu_encoder_is_widebus_enabled(const struct drm_encoder *drm_enc)
 }
 
 /**
+ * dpu_encoder_get_link_bpp - bits that the link carries per pixel clock
+ * @drm_enc:    Pointer to previously created drm encoder structure
+ *
+ * A DSI link carries its compressed stream in the pixels of the DSI format.
+ * Returns 0 when the link does not say, for example for DP.
+ */
+unsigned int dpu_encoder_get_link_bpp(const struct drm_encoder *drm_enc)
+{
+	const struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	struct msm_drm_private *priv = drm_enc->dev->dev_private;
+	const struct msm_display_info *disp_info = &dpu_enc->disp_info;
+
+	if (disp_info->intf_type == INTF_DSI)
+		return msm_dsi_get_link_bpp(priv->kms->dsi[disp_info->h_tile_instance[0]]);
+
+	return 0;
+}
+
+/**
  * dpu_encoder_is_dsc_enabled - indicate whether dsc is enabled
  *				for the encoder.
  * @drm_enc:    Pointer to previously created drm encoder structure

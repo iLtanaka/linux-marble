@@ -72,6 +72,8 @@ int dpu_encoder_get_vsync_count(struct drm_encoder *drm_enc);
 
 bool dpu_encoder_is_widebus_enabled(const struct drm_encoder *drm_enc);
 
+unsigned int dpu_encoder_get_link_bpp(const struct drm_encoder *drm_enc);
+
 bool dpu_encoder_is_dsc_enabled(const struct drm_encoder *drm_enc);
 
 int dpu_encoder_get_crc_values_cnt(const struct drm_encoder *drm_enc);

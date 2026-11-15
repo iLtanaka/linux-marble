@@ -608,11 +608,11 @@ void dsi_link_clk_disable_v2(struct msm_dsi_host *msm_host)
  * the compression ratio such that:
  *     new_hdisplay = old_hdisplay * compressed_bpp / link_bpp
  *
- * In VIDEO mode the DSI consumes as much compressed data per pclk as the
- * uncompressed pixel depth (bits_per_component * 3). In CMD mode the
- * compressed stream is packed into the pixels of the DSI format (24 bits
- * for RGB888), as dsi_timing_setup() does; with a 10 bpc panel the
- * uncompressed depth of 30 would leave the link too slow for the frame.
+ * In both VIDEO and CMD mode the compressed stream is packed into the pixels
+ * of the DSI format (24 bits for RGB888, 30 for RGB101010), as
+ * dsi_line_pclks() does. A 10 bpc panel on an RGB888 link therefore sends
+ * 24 bits per pclk, not the uncompressed depth of 30, which would leave the
+ * link too slow for the frame.
  *
  * Porches do not need to be adjusted:
  * - For VIDEO mode they are not compressed by DSC and are passed as is.
@@ -662,10 +662,7 @@ static unsigned long dsi_get_pclk_rate(struct msm_dsi_host *msm_host,
 	pclk_rate = mode->clock * 1000u;
 
 	if (dsc) {
-		if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)
-			link_bpp = dsc->bits_per_component * 3;
-		else
-			link_bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
+		link_bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
 
 		pclk_rate = dsi_adjust_pclk_for_compression(mode, dsc, is_bonded_dsi,
 							    link_bpp);
@@ -839,6 +836,13 @@ static bool msm_dsi_host_version_geq(struct msm_dsi_host *msm_host,
 	return msm_host->cfg_hnd->major > major ||
 	       (msm_host->cfg_hnd->major == major &&
 	       msm_host->cfg_hnd->minor >= minor);
+}
+
+unsigned int msm_dsi_host_get_link_bpp(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	return mipi_dsi_pixel_format_to_bpp(msm_host->format);
 }
 
 bool msm_dsi_host_is_wide_bus_enabled(struct mipi_dsi_host *host)
@@ -1061,7 +1065,7 @@ static u32 dsi_line_pclks(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 
 	if (msm_dsi_host_is_wide_bus_enabled(&msm_host->base)) {
 		if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)
-			bits_per_pclk = msm_host->dsc->bits_per_component * 3;
+			bits_per_pclk = mipi_dsi_pixel_format_to_bpp(msm_host->format);
 		else
 			bits_per_pclk = 48;
 	} else {
