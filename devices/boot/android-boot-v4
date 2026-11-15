@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+"""Writes the boot image for an Android 13+ device that has no init_boot.
+
+Some devices that shipped a GKI kernel keep the generic ramdisk in boot, in
+the same version 4 image as the kernel, and the vendor ramdisks in
+vendor_boot. The device's own stock boot image is the template: its version
+4 header, partition size, AVB salt and properties are kept, and only the
+kernel and the ramdisk change. The image gets an unsigned AVB hash footer,
+as the stock images have.
+Needs avbtool and unpack_bootimg.
+
+Usage: devices/boot/android-boot-v4 TEMPLATE KERNEL RAMDISK OUTPUT [EVIDENCE]
+
+EVIDENCE, when given, is a directory that receives the avbtool
+verification, the unpacked header and the unpacked image.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+PAGE = 4096
+# Version 4 header offsets: the kernel and ramdisk sizes, the header
+# version and the boot signature size.
+KERNEL_SIZE, RAMDISK_SIZE, HEADER_VERSION, SIGNATURE_SIZE = 8, 12, 40, 1580
+
+
+def run(*args):
+    return subprocess.run(list(map(str, args)), check=True, capture_output=True).stdout
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def pad(data):
+    return data + b'\0' * (-len(data) % PAGE)
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) not in (4, 5):
+        sys.exit(__doc__)
+    template, kernel_file, ramdisk_file, output = map(Path, args[:4])
+    evidence = Path(args[4]) if len(args) == 5 else None
+    stock = template.read_bytes()
+    kernel = kernel_file.read_bytes()
+    ramdisk = ramdisk_file.read_bytes()
+
+    header = bytearray(stock[:PAGE])
+    assert header[:8] == b'ANDROID!', 'template is not an Android boot image'
+    assert struct.unpack_from('<I', header, HEADER_VERSION)[0] == 4, 'template header is not version 4'
+    assert struct.unpack_from('<I', header, SIGNATURE_SIZE)[0] == 0, 'template has a boot signature'
+    assert struct.unpack_from('<I', header, KERNEL_SIZE)[0] > 0, 'template has no kernel'
+    assert struct.unpack_from('<I', header, RAMDISK_SIZE)[0] > 0, \
+        'template has no ramdisk: this device has an init_boot, use android-gki'
+    struct.pack_into('<I', header, KERNEL_SIZE, len(kernel))
+    struct.pack_into('<I', header, RAMDISK_SIZE, len(ramdisk))
+
+    info = run('avbtool', 'info_image', '--image', template).decode()
+    algorithm = re.search(r'^Algorithm:\s+(\S+)$', info, re.M).group(1)
+    salt = re.search(r'^\s*Salt:\s*([0-9a-f]+)\s*$', info, re.M).group(1)
+    props = re.findall(r"^\s*Prop: (\S+) -> '(.*)'$", info, re.M)
+
+    output.write_bytes(bytes(header) + pad(kernel) + pad(ramdisk))
+    run('avbtool', 'add_hash_footer', '--image', output, '--partition_size', len(stock),
+        '--partition_name', 'boot', '--hash_algorithm', 'sha256', '--algorithm', 'NONE',
+        '--salt', salt, *[a for key, value in props for a in ('--prop', f'{key}:{value}')])
+    image = output.read_bytes()
+    assert len(image) == len(stock) and image[:PAGE] == header
+
+    with tempfile.TemporaryDirectory() as scratch:
+        # avbtool checks the hash descriptor against <partition>.img next
+        # to the image it verifies, whatever OUTPUT is called.
+        named = Path(scratch) / 'boot.img'
+        named.symlink_to(output.resolve())
+        verification = run('avbtool', 'verify_image', '--image', named)
+        unpacked = Path(evidence or scratch) / 'boot-unpacked'
+        described = run('unpack_bootimg', '--boot_img', output, '--out', unpacked)
+        assert (unpacked / 'kernel').read_bytes() == kernel, 'unpacked kernel differs'
+        assert (unpacked / 'ramdisk').read_bytes() == ramdisk, 'unpacked ramdisk differs'
+    if evidence:
+        (evidence / 'boot-verification.txt').write_bytes(verification)
+        (evidence / 'boot-header.txt').write_bytes(described)
+    print(json.dumps({'bytes': len(image), 'sha256': sha256(image),
+                      'template_sha256': sha256(stock), 'template_algorithm': algorithm}))
+
+
+if __name__ == '__main__':
+    main()
