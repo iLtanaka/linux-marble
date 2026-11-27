@@ -502,8 +502,6 @@
 
 &gpi_dma1 {
 	status = "okay";
-
-	/delete-property/ iommus;
 };
 
 &gpi_dma2 {
