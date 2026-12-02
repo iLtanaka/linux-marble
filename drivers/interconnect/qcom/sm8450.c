@@ -75,12 +75,6 @@ static struct qcom_icc_node qnm_lpass_noc;
 static struct qcom_icc_node qnm_snoc_cfg;
 static struct qcom_icc_node qxm_pimem;
 static struct qcom_icc_node xm_gic;
-static struct qcom_icc_node qnm_mnoc_hf_disp;
-static struct qcom_icc_node qnm_mnoc_sf_disp;
-static struct qcom_icc_node qnm_pcie_disp;
-static struct qcom_icc_node llcc_mc_disp;
-static struct qcom_icc_node qnm_mdp_disp;
-static struct qcom_icc_node qnm_rot_disp;
 static struct qcom_icc_node qns_a1noc_snoc;
 static struct qcom_icc_node srvc_aggre1_noc;
 static struct qcom_icc_node qns_a2noc_snoc;
@@ -162,10 +156,6 @@ static struct qcom_icc_node srvc_pcie_aggre_noc;
 static struct qcom_icc_node qns_gemnoc_gc;
 static struct qcom_icc_node qns_gemnoc_sf;
 static struct qcom_icc_node srvc_snoc;
-static struct qcom_icc_node qns_llcc_disp;
-static struct qcom_icc_node ebi_disp;
-static struct qcom_icc_node qns_mem_noc_hf_disp;
-static struct qcom_icc_node qns_mem_noc_sf_disp;
 
 static struct qcom_icc_node qhm_qspi = {
 	.name = "qhm_qspi",
@@ -668,54 +658,6 @@ static struct qcom_icc_node xm_gic = {
 	.buswidth = 8,
 	.num_links = 1,
 	.link_nodes = { &qns_gemnoc_gc },
-};
-
-static struct qcom_icc_node qnm_mnoc_hf_disp = {
-	.name = "qnm_mnoc_hf_disp",
-	.channels = 2,
-	.buswidth = 32,
-	.num_links = 1,
-	.link_nodes = { &qns_llcc_disp },
-};
-
-static struct qcom_icc_node qnm_mnoc_sf_disp = {
-	.name = "qnm_mnoc_sf_disp",
-	.channels = 2,
-	.buswidth = 32,
-	.num_links = 1,
-	.link_nodes = { &qns_llcc_disp },
-};
-
-static struct qcom_icc_node qnm_pcie_disp = {
-	.name = "qnm_pcie_disp",
-	.channels = 1,
-	.buswidth = 16,
-	.num_links = 1,
-	.link_nodes = { &qns_llcc_disp },
-};
-
-static struct qcom_icc_node llcc_mc_disp = {
-	.name = "llcc_mc_disp",
-	.channels = 4,
-	.buswidth = 4,
-	.num_links = 1,
-	.link_nodes = { &ebi_disp },
-};
-
-static struct qcom_icc_node qnm_mdp_disp = {
-	.name = "qnm_mdp_disp",
-	.channels = 2,
-	.buswidth = 32,
-	.num_links = 1,
-	.link_nodes = { &qns_mem_noc_hf_disp },
-};
-
-static struct qcom_icc_node qnm_rot_disp = {
-	.name = "qnm_rot_disp",
-	.channels = 1,
-	.buswidth = 32,
-	.num_links = 1,
-	.link_nodes = { &qns_mem_noc_sf_disp },
 };
 
 static struct qcom_icc_node qns_a1noc_snoc = {
@@ -1243,36 +1185,6 @@ static struct qcom_icc_node srvc_snoc = {
 	.buswidth = 4,
 };
 
-static struct qcom_icc_node qns_llcc_disp = {
-	.name = "qns_llcc_disp",
-	.channels = 4,
-	.buswidth = 16,
-	.num_links = 1,
-	.link_nodes = { &llcc_mc_disp },
-};
-
-static struct qcom_icc_node ebi_disp = {
-	.name = "ebi_disp",
-	.channels = 4,
-	.buswidth = 4,
-};
-
-static struct qcom_icc_node qns_mem_noc_hf_disp = {
-	.name = "qns_mem_noc_hf_disp",
-	.channels = 2,
-	.buswidth = 32,
-	.num_links = 1,
-	.link_nodes = { &qnm_mnoc_hf_disp },
-};
-
-static struct qcom_icc_node qns_mem_noc_sf_disp = {
-	.name = "qns_mem_noc_sf_disp",
-	.channels = 2,
-	.buswidth = 32,
-	.num_links = 1,
-	.link_nodes = { &qnm_mnoc_sf_disp },
-};
-
 static struct qcom_icc_bcm bcm_acv = {
 	.name = "ACV",
 	.enable_mask = 0x8,
@@ -1434,45 +1346,15 @@ static struct qcom_icc_bcm bcm_sn7 = {
 	.nodes = { &qns_pcie_mem_noc },
 };
 
-static struct qcom_icc_bcm bcm_acv_disp = {
-	.name = "ACV",
-	.enable_mask = 0x1,
-	.num_nodes = 1,
-	.nodes = { &ebi_disp },
-};
-
-static struct qcom_icc_bcm bcm_mc0_disp = {
-	.name = "MC0",
-	.num_nodes = 1,
-	.nodes = { &ebi_disp },
-};
-
-static struct qcom_icc_bcm bcm_mm0_disp = {
-	.name = "MM0",
-	.num_nodes = 1,
-	.nodes = { &qns_mem_noc_hf_disp },
-};
-
-static struct qcom_icc_bcm bcm_mm1_disp = {
-	.name = "MM1",
-	.enable_mask = 0x1,
-	.num_nodes = 3,
-	.nodes = { &qnm_mdp_disp, &qnm_rot_disp,
-		   &qns_mem_noc_sf_disp },
-};
-
-static struct qcom_icc_bcm bcm_sh0_disp = {
-	.name = "SH0",
-	.num_nodes = 1,
-	.nodes = { &qns_llcc_disp },
-};
-
-static struct qcom_icc_bcm bcm_sh1_disp = {
-	.name = "SH1",
-	.enable_mask = 0x1,
-	.num_nodes = 1,
-	.nodes = { &qnm_pcie_disp },
-};
+/*
+ * Downstream SM8450 defines duplicate *_disp BCMs/nodes routed to a separate
+ * MDSS RSC voter (disp_bcm_voter, voter_idx = 1). Mainline icc-rpmh binds all
+ * providers to the single apps_bcm_voter (DRV-2), so registering duplicate
+ * bcm_*_disp entries with the same Command-DB RPMh addresses (ACV, MC0, SH0,
+ * SH1, MM0, MM1) causes split-brain overwrites and drops SH1/MC0/SH0/MM0/MM1
+ * at icc_sync_state() and runtime. Keep only the unified primary BCMs/nodes,
+ * matching sm8350/sm8550/sm8650.
+ */
 
 static struct qcom_icc_bcm * const aggre1_noc_bcms[] = {
 };
@@ -1616,8 +1498,6 @@ static const struct qcom_icc_desc sm8450_config_noc = {
 static struct qcom_icc_bcm * const gem_noc_bcms[] = {
 	&bcm_sh0,
 	&bcm_sh1,
-	&bcm_sh0_disp,
-	&bcm_sh1_disp,
 };
 
 static struct qcom_icc_node * const gem_noc_nodes[] = {
@@ -1635,10 +1515,6 @@ static struct qcom_icc_node * const gem_noc_nodes[] = {
 	[SLAVE_GEM_NOC_CNOC] = &qns_gem_noc_cnoc,
 	[SLAVE_LLCC] = &qns_llcc,
 	[SLAVE_MEM_NOC_PCIE_SNOC] = &qns_pcie,
-	[MASTER_MNOC_HF_MEM_NOC_DISP] = &qnm_mnoc_hf_disp,
-	[MASTER_MNOC_SF_MEM_NOC_DISP] = &qnm_mnoc_sf_disp,
-	[MASTER_ANOC_PCIE_GEM_NOC_DISP] = &qnm_pcie_disp,
-	[SLAVE_LLCC_DISP] = &qns_llcc_disp,
 };
 
 static const struct qcom_icc_desc sm8450_gem_noc = {
@@ -1673,15 +1549,11 @@ static const struct qcom_icc_desc sm8450_lpass_ag_noc = {
 static struct qcom_icc_bcm * const mc_virt_bcms[] = {
 	&bcm_acv,
 	&bcm_mc0,
-	&bcm_acv_disp,
-	&bcm_mc0_disp,
 };
 
 static struct qcom_icc_node * const mc_virt_nodes[] = {
 	[MASTER_LLCC] = &llcc_mc,
 	[SLAVE_EBI1] = &ebi,
-	[MASTER_LLCC_DISP] = &llcc_mc_disp,
-	[SLAVE_EBI1_DISP] = &ebi_disp,
 };
 
 static const struct qcom_icc_desc sm8450_mc_virt = {
@@ -1694,8 +1566,6 @@ static const struct qcom_icc_desc sm8450_mc_virt = {
 static struct qcom_icc_bcm * const mmss_noc_bcms[] = {
 	&bcm_mm0,
 	&bcm_mm1,
-	&bcm_mm0_disp,
-	&bcm_mm1_disp,
 };
 
 static struct qcom_icc_node * const mmss_noc_nodes[] = {
@@ -1713,10 +1583,6 @@ static struct qcom_icc_node * const mmss_noc_nodes[] = {
 	[SLAVE_MNOC_HF_MEM_NOC] = &qns_mem_noc_hf,
 	[SLAVE_MNOC_SF_MEM_NOC] = &qns_mem_noc_sf,
 	[SLAVE_SERVICE_MNOC] = &srvc_mnoc,
-	[MASTER_MDP_DISP] = &qnm_mdp_disp,
-	[MASTER_ROTATOR_DISP] = &qnm_rot_disp,
-	[SLAVE_MNOC_HF_MEM_NOC_DISP] = &qns_mem_noc_hf_disp,
-	[SLAVE_MNOC_SF_MEM_NOC_DISP] = &qns_mem_noc_sf_disp,
 };
 
 static const struct qcom_icc_desc sm8450_mmss_noc = {
