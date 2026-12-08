@@ -87,6 +87,8 @@ struct sc8280xp_snd_data {
 	struct snd_soc_jack dp_jack[8];
 	const struct qcom_snd_soc_common *priv;
 	bool jack_setup;
+	/* Optional fixed TDM backend rate, from DT */
+	u32 tdm_rate;
 	struct gpio_desc *speaker_earpiece;
 	struct mutex speaker_earpiece_lock; /* Serialize the physical route control. */
 };
@@ -270,6 +272,7 @@ static int sc8280xp_snd_init(struct snd_soc_pcm_runtime *rtd)
 static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
+	struct sc8280xp_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
 	struct snd_interval *rate = hw_param_interval(params,
@@ -301,6 +304,12 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		}
 		break;
 	case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
+		/* Boards whose amplifier profile fixes the frame rate */
+		if (data->tdm_rate) {
+			rate->min = data->tdm_rate;
+			rate->max = data->tdm_rate;
+		}
+
 		/* one channel per active slot, a sample as wide as the slot */
 		if (qcom_snd_get_dai_tdm_slots(rtd, &cpu_cfg, &codec_cfg) ||
 		    !cpu_cfg.slots)
@@ -552,6 +561,9 @@ static int sc8280xp_platform_probe(struct platform_device *pdev)
 		return -ENODEV;
 
 	mutex_init(&data->speaker_earpiece_lock);
+
+	/* Optional: the TDM frame rate an amplifier profile expects */
+	of_property_read_u32(dev->of_node, "qcom,tdm-rate", &data->tdm_rate);
 
 	card->owner = THIS_MODULE;
 	card->dev = dev;
