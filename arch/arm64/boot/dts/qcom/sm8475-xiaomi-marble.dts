@@ -1134,8 +1134,8 @@
 
 /*
  * Speakers: 2x Awinic AW88263S (register compatible with AW88261) on i2c15,
- * fed by the tertiary TDM interface like stock ("TDM-LPAIF-RX-TERTIARY"),
- * framed as I2S (2 x 32-bit slots, BCLK = 64 * fs) as set by the amp ACF.
+ * fed by the tertiary TDM interface like stock ("TDM-LPAIF-RX-TERTIARY"):
+ * a 4-slot, 32-bit frame with the two amplifiers on slots 0 and 1.
  * 0x34 = top (also the earpiece, see gpio52), 0x35 = bottom. Pins and gpios
  * from the stock device tree.
  */
@@ -1149,8 +1149,6 @@
 		#sound-dai-cells = <0>;
 		awinic,audio-channel = <0>;
 		awinic,sync-flag;
-		/* TDM slot layout comes from the stock ACF register profile */
-		awinic,keep-fw-i2s-config;
 		firmware-name = "qcom/sm8475/xiaomi/marble/aw88261_acf.bin";
 		sound-name-prefix = "Speaker Top";
 	};
@@ -1161,8 +1159,6 @@
 		#sound-dai-cells = <0>;
 		awinic,audio-channel = <1>;
 		awinic,sync-flag;
-		/* TDM slot layout comes from the stock ACF register profile */
-		awinic,keep-fw-i2s-config;
 		firmware-name = "qcom/sm8475/xiaomi/marble/aw88261_acf.bin";
 		sound-name-prefix = "Speaker Bottom";
 	};
@@ -1223,17 +1219,6 @@
 	pinctrl-0 = <&tert_mi2s_active>;
 	pinctrl-names = "default";
 
-	/* Stock: qcom,mi2s-tdm-is-hw-vote-needed for the tertiary interface */
-	clocks = <&q6prmcc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
-		 <&q6prmcc LPASS_CLK_ID_TER_TDM_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
-	clock-names = "tdm-vote", "tdm-bclk";
-
-	/* Stock speaker TDM: 96 kHz, 4 x 32-bit slots, short frame sync */
-	qcom,tdm-slots = <4>;
-	qcom,tdm-slot-width = <32>;
-	qcom,tdm-rate = <96000>;
-	qcom,tdm-format = "dsp_a";
-
 	/* Analog mics on the WCD9385; ADCs feed the TX macro over SoundWire */
 	audio-routing = "AMIC1", "MIC BIAS1",
 			"AMIC2", "MIC BIAS2",
@@ -1261,15 +1246,26 @@
 		};
 	};
 
+	/*
+	 * The amplifiers share one 4 x 32-bit TDM frame. The DSP drives two
+	 * slots; the codec mask names all four so each amplifier takes the
+	 * slot of its awinic,audio-channel.
+	 */
 	speaker-dai-link {
 		link-name = "Speaker Playback";
 
 		cpu {
 			sound-dai = <&q6apmbedai TERTIARY_TDM_RX_0>;
+			dai-tdm-slot-num = <4>;
+			dai-tdm-slot-width = <32>;
+			dai-tdm-slot-rx-mask = <1 1 0 0>;
 		};
 
 		codec {
 			sound-dai = <&speaker_top>, <&speaker_bottom>;
+			dai-tdm-slot-num = <4>;
+			dai-tdm-slot-width = <32>;
+			dai-tdm-slot-rx-mask = <1 1 1 1>;
 		};
 
 		platform {
