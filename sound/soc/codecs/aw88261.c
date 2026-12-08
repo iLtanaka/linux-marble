@@ -155,6 +155,15 @@ static int aw88261_dev_configure_syspll(struct aw88261 *aw88261)
 	struct aw_device *aw_dev = aw88261->aw_pa;
 	int ret;
 
+	/*
+	 * The AW88263S register map does not follow the AW88261 I2S block
+	 * (0x07 is its I2SCFG1, not I2SCTRL2), so the vendor firmware
+	 * profile is the only description of its interface. Keep it and
+	 * only confirm that the interface runs.
+	 */
+	if (aw_dev->chip_id == AW88263S_CHIP_ID)
+		return aw88261_dev_check_pll(aw_dev);
+
 	/* Configure TDM slots (I2S is represented as no slots) */
 	ret = regmap_update_bits(aw_dev->regmap, AW88261_I2SCTRL2_REG,
 			~AW88261_SLOT_NUM_MASK, aw88261->slot_num_value);
@@ -463,7 +472,8 @@ static int aw88261_dev_reg_update(struct aw88261 *aw88261,
 		}
 
 		/* i2stxen */
-		if (reg_addr == AW88261_I2SCTRL3_REG) {
+		if (reg_addr == AW88261_I2SCTRL3_REG &&
+		    aw_dev->chip_id != AW88263S_CHIP_ID) {
 			/* close tx */
 			reg_val &= AW88261_I2STXEN_MASK;
 			reg_val |= AW88261_I2STXEN_DISABLE_VALUE;
