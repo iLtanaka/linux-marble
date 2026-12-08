@@ -55,7 +55,7 @@
 		};
 
 		pm8350b_haptics: haptics@f000 {
-			compatible = "qcom,spmi-haptics";
+			compatible = "qcom,pm8350b-haptics", "qcom,spmi-haptics";
 			reg = <0xf000>, <0xf100>;
 			reg-names = "cfg", "ptn";
 			interrupts = <0x3 0xf0 0x1 IRQ_TYPE_EDGE_RISING>;
