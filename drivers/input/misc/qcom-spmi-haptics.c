@@ -23,6 +23,7 @@
 
 /* REVISION2 of both HAP_CFG and HAP_PTN holds the module major revision */
 #define HAP_REVISION2_REG		0x01
+#define  HAP520_REV			2
 #define  HAP525_HV_REV			4
 #define  HAP530_HV_REV			5
 
@@ -178,6 +179,14 @@ struct qcom_haptics_hw {
 	u32 fifo_thresh_step;
 	u8 fault_clr;
 	bool pat_mmap;
+};
+
+/* PM8350B: the FIFO layout and fault bits match HAP530_HV */
+static const struct qcom_haptics_hw hap520 = {
+	.mem_bytes		= 8192,
+	.fifo_mem_step		= 64,
+	.fifo_thresh_step	= 64,
+	.fault_clr		= FAULT_CLR_HAP530,
 };
 
 /* PM8550B */
@@ -1117,7 +1126,9 @@ static int haptics_identify(struct qcom_haptics *h)
 	if (err)
 		return err;
 
-	if (cfg_rev == HAP525_HV_REV && ptn_rev == HAP525_HV_REV)
+	if (cfg_rev == HAP520_REV && ptn_rev == HAP520_REV)
+		h->hw = &hap520;
+	else if (cfg_rev == HAP525_HV_REV && ptn_rev == HAP525_HV_REV)
 		h->hw = &hap525_hv;
 	else if (cfg_rev == HAP530_HV_REV && ptn_rev == HAP530_HV_REV)
 		h->hw = &hap530_hv;
@@ -1312,6 +1323,7 @@ static const struct dev_pm_ops qcom_haptics_pm_ops = {
 
 static const struct of_device_id qcom_haptics_of_match[] = {
 	{ .compatible = "qcom,spmi-haptics" },
+	{ .compatible = "qcom,pm8350b-haptics" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, qcom_haptics_of_match);
