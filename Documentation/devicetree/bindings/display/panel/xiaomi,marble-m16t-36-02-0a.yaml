@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/xiaomi,marble-m16t-36-02-0a.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Xiaomi POCO F5 (marble) M16T 36 02 0a AMOLED DSI panel
+
+maintainers:
+  - Tatsuki Tanaka <tatsuki@tanakatatsuki.dev>
+
+description:
+  1080x2400 AMOLED panel with a Novatek controller, driven over one MIPI DSI
+  link in video mode with Display Stream Compression. Fitted to the Xiaomi
+  POCO F5 and Redmi Note 12 Turbo.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: xiaomi,marble-m16t-36-02-0a
+
+  reg:
+    maxItems: 1
+
+  reset-gpios: true
+
+  vddio-supply:
+    description: I/O voltage rail, 1.8 V
+
+  vddd-supply:
+    description: Digital core voltage rail
+
+  vci-supply:
+    description: Analog voltage rail, 3.0 V
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddio-supply
+  - vddd-supply
+  - vci-supply
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "xiaomi,marble-m16t-36-02-0a";
+            reg = <0>;
+
+            reset-gpios = <&tlmm 0 GPIO_ACTIVE_LOW>;
+
+            vddio-supply = <&vreg_l12c_1p8>;
+            vddd-supply = <&vreg_l1b_1p2>;
+            vci-supply = <&vreg_l13c_3p0>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&dsi0_out>;
+                };
+            };
+        };
+    };
+...
