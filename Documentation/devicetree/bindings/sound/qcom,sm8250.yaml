@@ -94,6 +94,12 @@ properties:
       GPIO controlling an amplifier output switch. The active state routes
       the amplifier to the earpiece, and the inactive state to the speaker.
 
+  qcom,tdm-rate:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Fixed sample rate of the TDM back ends, for boards whose amplifier
+      firmware profile is tuned for a rate other than the default 48 kHz.
+
 patternProperties:
   ".*-dai-link$":
     description:
