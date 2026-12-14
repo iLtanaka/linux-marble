@@ -1219,6 +1219,9 @@
 	pinctrl-0 = <&tert_mi2s_active>;
 	pinctrl-names = "default";
 
+	/* The stock amplifier profile is tuned for the 96 kHz TDM frame */
+	qcom,tdm-rate = <96000>;
+
 	/* Analog mics on the WCD9385; ADCs feed the TX macro over SoundWire */
 	audio-routing = "AMIC1", "MIC BIAS1",
 			"AMIC2", "MIC BIAS2",
