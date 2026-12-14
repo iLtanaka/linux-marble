@@ -45,6 +45,11 @@ properties:
           - const: qcom,pmic-glink
       - items:
           - enum:
+              - qcom,sm8475-pmic-glink
+          - const: qcom,sm8450-pmic-glink
+          - const: qcom,pmic-glink
+      - items:
+          - enum:
               - qcom,eliza-pmic-glink
               - qcom,milos-pmic-glink
               - qcom,sm8650-pmic-glink
@@ -84,6 +89,10 @@ properties:
       limits the charge current to the Nth entry.
     minItems: 1
     maxItems: 32
+
+  monitored-battery:
+    description: Battery whose design voltage the battery manager reports
+      when the firmware does not.
 
   orientation-gpios:
     description: Array of input gpios for the Type-C connector orientation indication.
