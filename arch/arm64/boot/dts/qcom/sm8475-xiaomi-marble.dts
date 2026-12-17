@@ -1375,19 +1375,11 @@
 		bias-disable;
 	};
 
-	cam_mclk1_suspend: cam-mclk1-suspend-state {
-		pins = "gpio101";
-		function = "cam_mclk";
-		drive-strength = <4>;
-		bias-pull-down;
-	};
-
 	cam_reset2_default: cam-reset2-default-state {
 		pins = "gpio24";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
-		output-high;
 	};
 
 	cam_mclk2_default: cam-mclk2-default-state {
@@ -1431,14 +1423,6 @@
 		drive-strength = <2>;
 		bias-disable;
 	};
-
-	cam_reset2_suspend: cam-reset2-suspend-state {
-		pins = "gpio24";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-pull-down;
-		output-low;
-	};
 };
 
 &cci0 {
@@ -1450,16 +1434,13 @@
 		compatible = "sony,imx355";
 		reg = <0x1a>;
 
-		power-domains = <&camcc TITAN_TOP_GDSC>;
-
 		clocks = <&camcc CAM_CC_MCLK1_CLK>;
 		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
 		assigned-clock-rates = <19200000>;
 
 		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
-		pinctrl-names = "default", "suspend";
 		pinctrl-0 = <&cam_mclk1_default &cam_reset2_default>;
-		pinctrl-1 = <&cam_mclk1_suspend &cam_reset2_suspend>;
+		pinctrl-names = "default";
 
 		avdd-supply = <&pm8008j_l3>;
 		dvdd-supply = <&pm8008j_l2>;
