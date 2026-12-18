@@ -1,5 +1,5 @@
 # Xiaomi Poco F5
 name='Xiaomi Poco F5'
 vendor=qcom
-soc=sm8475
+soc=sm7475
 boot=android-boot-v4
