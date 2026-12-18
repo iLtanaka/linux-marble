@@ -2064,7 +2064,7 @@ static int adreno_init_ubwc(struct adreno_device *adreno_dev)
 	int ret = 0;
 
 	if (ubwc_mode != KGSL_UBWC_NONE) {
-		adreno_dev->ubwc_cfg_data = cfg;
+		adreno_dev->ubwc_cfg_data = (void *)cfg;
 		adreno_dev->ubwc_mode = ubwc_mode;
 		adreno_dev->highest_bank_bit = cfg->highest_bank_bit;
 	} else {
