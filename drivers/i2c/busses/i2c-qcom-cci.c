@@ -303,7 +303,8 @@ static int cci_run_queue(struct cci *cci, u8 master, u8 queue)
 					 CCI_TIMEOUT)) {
 		dev_err(cci->dev, "master %d queue %d timeout\n",
 			master, queue);
-		cci_reset(cci);
+		if (cci_reset(cci))
+			return -EIO;
 		return -ETIMEDOUT;
 	}
 
@@ -418,6 +419,14 @@ static int cci_i2c_write(struct cci *cci, u16 master,
 	return cci_run_queue(cci, master, queue);
 }
 
+static int cci_xfer_msg(struct cci *cci, u16 master, struct i2c_msg *msg)
+{
+	if (msg->flags & I2C_M_RD)
+		return cci_i2c_read(cci, master, msg->addr, msg->buf, msg->len);
+
+	return cci_i2c_write(cci, master, msg->addr, msg->buf, msg->len);
+}
+
 static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 {
 	struct cci_master *cci_master = i2c_get_adapdata(adap);
@@ -429,14 +438,14 @@ static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 		goto err;
 
 	for (i = 0; i < num; i++) {
-		if (msgs[i].flags & I2C_M_RD)
-			ret = cci_i2c_read(cci, cci_master->master,
-					   msgs[i].addr, msgs[i].buf,
-					   msgs[i].len);
-		else
-			ret = cci_i2c_write(cci, cci_master->master,
-					    msgs[i].addr, msgs[i].buf,
-					    msgs[i].len);
+		ret = cci_xfer_msg(cci, cci_master->master, &msgs[i]);
+		/*
+		 * A master can stall on the first transfer after a target was
+		 * powered down while CCI stayed clocked. cci_run_queue() has
+		 * already reset the controller on -ETIMEDOUT, so retry once.
+		 */
+		if (ret == -ETIMEDOUT && i == 0)
+			ret = cci_xfer_msg(cci, cci_master->master, &msgs[i]);
 
 		if (ret < 0)
 			break;
@@ -488,8 +497,17 @@ static int __maybe_unused cci_resume_runtime(struct device *dev)
 	if (ret)
 		return ret;
 
-	cci_init(cci);
-	return 0;
+	/*
+	 * A master can stop starting transfers after a target was powered
+	 * down and up again while the controller ran, and keeps that state
+	 * over a runtime suspend unless the power domain collapsed. Reset
+	 * the controller unconditionally on resume.
+	 */
+	ret = cci_reset(cci);
+	if (ret)
+		cci_disable_clocks(cci);
+
+	return ret;
 }
 
 static const struct dev_pm_ops qcom_cci_pm = {
