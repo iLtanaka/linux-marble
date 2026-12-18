@@ -225,25 +225,33 @@ int adreno_request_firmware(const struct firmware **fw, const char *name,
 	struct adreno_fw_work work = {
 		.fw = fw, .name = name, .device = device,
 	};
+	int ret;
 
-	INIT_WORK(&work.work, adreno_fw_load_worker);
-	if (!adreno_fw_dispatch(&work))
-		return 0;
+	INIT_WORK_ONSTACK(&work.work, adreno_fw_load_worker);
+	ret = adreno_fw_dispatch(&work);
+	if (!ret)
+		goto out;
 
 	work.name = kasprintf(GFP_KERNEL, "qcom/%s", name);
-	if (!work.name)
-		return -ENOMEM;
+	if (!work.name) {
+		ret = -ENOMEM;
+		goto out;
+	}
 
-	if (adreno_fw_dispatch(&work) && log_error)
+	ret = adreno_fw_dispatch(&work);
+	if (ret && log_error)
 		dev_err(device, "Firmware request for %s failed with error %d\n",
-				name, work.ret);
+				name, ret);
 	kfree(work.name);
 
-	return work.ret;
+out:
+	destroy_work_on_stack(&work.work);
+
+	return ret;
 }
 
 int adreno_get_firmware(struct adreno_device *adreno_dev,
-		const char *fwfile, struct adreno_firmware *firmware)
+		const char *fwfile, struct adreno_firmware *firmware, bool log_error)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	const struct firmware *fw = NULL;
@@ -252,7 +260,7 @@ int adreno_get_firmware(struct adreno_device *adreno_dev,
 	if (!IS_ERR_OR_NULL(firmware->memdesc))
 		return 0;
 
-	ret = adreno_request_firmware(&fw, fwfile, &device->pdev->dev, true);
+	ret = adreno_request_firmware(&fw, fwfile, &device->pdev->dev, log_error);
 
 	if (ret)
 		return ret;
@@ -278,6 +286,17 @@ int adreno_get_firmware(struct adreno_device *adreno_dev,
  */
 #define GPU_PASID 13
 
+/* True when zap-shader is present */
+static bool adreno_check_zap_enabled(struct kgsl_device *device)
+{
+	struct device_node *np = of_get_child_by_name(device->pdev->dev.of_node,
+			"zap-shader");
+	bool present = of_device_is_available(np);
+
+	of_node_put(np);
+	return present;
+}
+
 int adreno_zap_shader_load(struct adreno_device *adreno_dev,
 		const char *name)
 {
@@ -292,14 +311,13 @@ int adreno_zap_shader_load(struct adreno_device *adreno_dev,
 	ssize_t mem_size;
 	int ret;
 
-	if (adreno_dev->zap_loaded || IS_ENABLED(CONFIG_QCOM_KVM_ENABLED))
+	if (adreno_dev->zap_loaded || IS_ENABLED(CONFIG_QCOM_KVM_ENABLED) ||
+			!adreno_dev->zap_enabled)
 		return 0;
 
-	np = of_get_child_by_name(dev->of_node, "zap-shader");
-	if (!of_device_is_available(np)) {
-		of_node_put(np);
-		return 0;
-	}
+	np = of_get_child_by_name(dev->of_node,	"zap-shader");
+	if (!np)
+		return -ENODEV;
 
 	/*
 	 * While loading the zap firmware, follow the priority order below to determine
@@ -1763,6 +1781,8 @@ const char *hfi_feature_to_string(u32 feature)
 		return "DMS";
 	case HFI_FEATURE_AQE:
 		return "AQE";
+	case HFI_FEATURE_FAST_CONTEXT_DESTROY:
+		return "FAST_CONTEXT_DESTROY";
 	}
 	return "unknown";
 }
@@ -2033,41 +2053,23 @@ static void adreno_init_mal(struct adreno_device *adreno_dev)
 #endif
 
 #if (KERNEL_VERSION(6, 17, 0) <= LINUX_VERSION_CODE)
-static inline u32 ubwc_encoder_to_kgsl_mode(u32 enc_version)
-{
-	/* Convert UBWC encoder version to KGSL UBWC mode */
-	switch (enc_version) {
-	case UBWC_1_0:
-		return KGSL_UBWC_1_0;
-	case UBWC_2_0:
-		return KGSL_UBWC_2_0;
-	case UBWC_3_0:
-		return KGSL_UBWC_3_0;
-	case UBWC_4_0:
-		return KGSL_UBWC_4_0;
-	case UBWC_5_0:
-		return KGSL_UBWC_5_0;
-#if (KERNEL_VERSION(6, 19, 0) <= LINUX_VERSION_CODE)
-	case UBWC_6_0:
-		return KGSL_UBWC_6_0;
-#endif
-	default:
-		return KGSL_UBWC_NONE;
-	}
-}
-
 static int adreno_init_ubwc(struct adreno_device *adreno_dev)
 {
 	const struct qcom_ubwc_cfg_data *cfg = qcom_ubwc_config_get_data();
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+	/* Extract the UBWC major version from ubwc_enc_version[31:28].
+	 * If cfg is NULL, default to KGSL_UBWC_NONE.
+	 */
+	u32 ubwc_mode = cfg ? cfg->ubwc_enc_version >> 28 : KGSL_UBWC_NONE;
 	int ret = 0;
 
-	if (cfg) {
-		adreno_dev->ubwc_cfg_data = (void *)cfg;
-		adreno_dev->ubwc_mode = ubwc_encoder_to_kgsl_mode(cfg->ubwc_enc_version);
+	if (ubwc_mode != KGSL_UBWC_NONE) {
+		adreno_dev->ubwc_cfg_data = cfg;
+		adreno_dev->ubwc_mode = ubwc_mode;
 		adreno_dev->highest_bank_bit = cfg->highest_bank_bit;
-	} else
+	} else {
 		ret = adreno_init_ubwc_legacy(adreno_dev);
+	}
 
 	adreno_init_mal(adreno_dev);
 
@@ -2111,6 +2113,7 @@ int adreno_device_probe(struct platform_device *pdev,
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	struct device *dev = &pdev->dev;
+	struct resource *res;
 	unsigned int priv = 0;
 	int status;
 	u32 size;
@@ -2123,6 +2126,7 @@ int adreno_device_probe(struct platform_device *pdev,
 	dev_set_drvdata(dev, device);
 
 	device->pdev = pdev;
+	adreno_dev->zap_enabled = adreno_check_zap_enabled(device);
 
 	adreno_update_soc_hw_revision_quirks(adreno_dev, pdev);
 
@@ -2185,7 +2189,8 @@ int adreno_device_probe(struct platform_device *pdev,
 	device->pwrctrl.bus_width = adreno_dev->gpucore->bus_width;
 
 	device->mmu.secured = (IS_ENABLED(CONFIG_QCOM_SECURE_BUFFER) &&
-		ADRENO_FEATURE(adreno_dev, ADRENO_CONTENT_PROTECTION));
+		ADRENO_FEATURE(adreno_dev, ADRENO_CONTENT_PROTECTION) &&
+		adreno_dev->zap_enabled);
 
 	/* Probe the LLCC - this could return -EPROBE_DEFER */
 	status = adreno_probe_llcc(adreno_dev, pdev);
@@ -2233,6 +2238,14 @@ int adreno_device_probe(struct platform_device *pdev,
 
 	/* Add CX_DBGC block to the regmap*/
 	kgsl_regmap_add_region(&device->regmap, pdev, "cx_dbgc", -EINVAL, NULL, NULL);
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "aperture");
+	if (res) {
+		device->smmu_aperture_virt = devm_ioremap(dev, res->start,
+			resource_size(res));
+		if (!device->smmu_aperture_virt)
+			dev_warn(dev, "aperture ioremap failed\n");
+	}
 
 	if (kgsl_regmap_add_region(&device->regmap, pdev, "isense_cntl", -EINVAL, NULL, NULL) == 0)
 		adreno_dev->isense_reg_mapped = true;
@@ -2473,21 +2486,11 @@ static int adreno_pm_resume(struct device *dev)
 	adreno_dev = ADRENO_DEVICE(device);
 	ops = ADRENO_POWER_OPS(adreno_dev);
 
-#if IS_ENABLED(CONFIG_DEEPSLEEP)
-	if (pm_suspend_via_firmware()) {
-		struct kgsl_iommu *iommu = &device->mmu.iommu;
-		int status = kgsl_set_smmu_aperture(device, &iommu->user_context);
-
-		if (status)
-			return status;
-
-		status = kgsl_set_smmu_lpac_aperture(device, &iommu->lpac_context);
-		if (status < 0)
-			return status;
-	}
-#endif
-
 	kgsl_mutex_lock(&device->mutex);
+#if IS_ENABLED(CONFIG_DEEPSLEEP)
+	if (pm_suspend_via_firmware())
+		device->mmu.iommu.smmu_aperture_set = false;
+#endif
 	ops->pm_resume(adreno_dev);
 	kgsl_mutex_unlock(&device->mutex);
 
@@ -3240,6 +3243,14 @@ static int adreno_prop_u32(struct kgsl_device *device,
 		val = adreno_dev->fastblend_enabled ? 1 : 0;
 	else if (param->type == KGSL_PROP_IS_AQE_ENABLED)
 		val = ADRENO_FEATURE(adreno_dev, ADRENO_AQE) ? 1 : 0;
+	else if (param->type == KGSL_PROP_MULTIDRAW_MODE)
+		val = adreno_dev->multidraw_mode;
+	else if (param->type == KGSL_PROP_VIZ_FLUSH_DRAW_COUNT)
+		val = adreno_dev->viz_flush_draw_count;
+	else if (param->type == KGSL_PROP_VIZ_FLUSH_PRIM_COUNT)
+		val = adreno_dev->viz_flush_prim_count;
+	else if (param->type == KGSL_PROP_IS_MALU_ENABLED)
+		val = adreno_dev->malu_enabled ? 1 : 0;
 
 	return copy_prop(param, &val, sizeof(val));
 }
@@ -3285,6 +3296,9 @@ static const struct {
 	{ KGSL_PROP_IS_FASTBLEND_ENABLED, adreno_prop_u32},
 	{ KGSL_PROP_UCHE_TRAP_BASE, adreno_prop_uche_trap_base },
 	{ KGSL_PROP_IS_AQE_ENABLED, adreno_prop_u32 },
+	{ KGSL_PROP_MULTIDRAW_MODE, adreno_prop_u32 },
+	{ KGSL_PROP_VIZ_FLUSH_DRAW_COUNT, adreno_prop_u32 },
+	{ KGSL_PROP_VIZ_FLUSH_PRIM_COUNT, adreno_prop_u32 },
 };
 
 static int adreno_getproperty(struct kgsl_device *device,
@@ -4179,6 +4193,7 @@ int adreno_verify_cmdobj(struct kgsl_device_private *dev_priv,
 		uint32_t count)
 {
 	struct kgsl_device *device = dev_priv->device;
+	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
 	struct kgsl_memobj_node *ib;
 	unsigned int i;
 
@@ -4186,6 +4201,13 @@ int adreno_verify_cmdobj(struct kgsl_device_private *dev_priv,
 		/* Verify the IBs before they get queued */
 		if (drawobj[i]->type == CMDOBJ_TYPE) {
 			struct kgsl_drawobj_cmd *cmdobj = CMDOBJ(drawobj[i]);
+
+			/* Only allow mALU submissions if hardware supports mALU */
+			if ((drawobj[i]->flags & KGSL_DRAWOBJ_USES_MALU) &&
+				!adreno_dev->malu_enabled) {
+				dev_err_once(device->dev, "mALU workload isn't supported\n");
+				return -EINVAL;
+			}
 
 			list_for_each_entry(ib, &cmdobj->cmdlist, node)
 				if (!_verify_ib(dev_priv,
@@ -4661,6 +4683,25 @@ static void adreno_set_thermal_index(struct kgsl_device *device)
 		ops->set_thermal_index(adreno_dev);
 }
 
+static int adreno_set_smmu_aperture(struct kgsl_device *device)
+{
+	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
+	const struct adreno_gpu_core *gpucore = adreno_dev->gpucore;
+	int i;
+
+	if (!gpucore->smmu_aperture_count || !device->smmu_aperture_virt)
+		return -ENODEV;
+
+	for (i = 0; i < gpucore->smmu_aperture_count; i++)
+		writel_relaxed(gpucore->smmu_aperture[i].val, device->smmu_aperture_virt +
+			(gpucore->smmu_aperture[i].offset << 2));
+
+	/* Make sure all of the preceding writes have posted */
+	wmb();
+
+	return 0;
+}
+
 static bool adreno_is_first_boot_done(struct kgsl_device *device)
 {
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
@@ -4713,6 +4754,7 @@ static const struct kgsl_functable adreno_functable = {
 	.set_thermal_index = adreno_set_thermal_index,
 	.alloc_dcvs_profile_memory = adreno_alloc_dcvs_profile_memory,
 	.is_first_boot_done = adreno_is_first_boot_done,
+	.set_smmu_aperture = adreno_set_smmu_aperture,
 };
 
 static const struct component_master_ops adreno_ops = {
@@ -5007,13 +5049,7 @@ static int adreno_hibernation_resume(struct device *dev)
 	if (ret)
 		goto err;
 
-	ret = kgsl_set_smmu_aperture(device, &iommu->user_context);
-	if (ret)
-		goto err;
-
-	ret = kgsl_set_smmu_lpac_aperture(device, &iommu->lpac_context);
-	if (ret < 0)
-		goto err;
+	iommu->smmu_aperture_set = false;
 
 	gmu_core_dev_force_first_boot(device);
 

@@ -88,7 +88,7 @@ void kgsl_pwrscale_governor_enable(struct kgsl_device *device);
 void kgsl_pwrscale_governor_disable(struct kgsl_device *device, bool turbo);
 void kgsl_pwrscale_fast_bus_hint(bool on);
 
-#if IS_ENABLED(CONFIG_DEVFREQ_GOV_QCOM_ADRENO_TZ)
+#if !defined(QCOM_KGSL_SKIP_MSM_GOVERNORS)
 int msm_adreno_tz_init(void);
 
 void msm_adreno_tz_exit(void);
@@ -103,7 +103,7 @@ static inline void msm_adreno_tz_exit(void)
 }
 #endif
 
-#if IS_ENABLED(CONFIG_DEVFREQ_GOV_QCOM_GPUBW_MON)
+#if !defined(QCOM_KGSL_SKIP_MSM_GOVERNORS)
 int devfreq_gpubw_init(void);
 
 void devfreq_gpubw_exit(void);

@@ -1108,7 +1108,8 @@ int gen7_scm_gpu_init_cx_regs(struct adreno_device *adreno_dev)
 	if (adreno_is_gen7_9_x(adreno_dev))
 		gpu_req |= GPU_TSENSE_EN_REQ;
 
-	ret = kgsl_scm_gpu_init_regs(&device->pdev->dev, gpu_req);
+	ret = kgsl_scm_gpu_init_regs(&device->pdev->dev, gpu_req,
+			adreno_dev->zap_enabled);
 
 	/*
 	 * For targets that support this scm call to program BCL id , enable BCL.
@@ -1381,8 +1382,14 @@ int gen7_microcode_read(struct adreno_device *adreno_dev)
 {
 	struct adreno_firmware *sqe_fw = ADRENO_FW(adreno_dev, ADRENO_FW_SQE);
 	const struct adreno_gen7_core *gen7_core = to_gen7_core(adreno_dev);
+	int ret;
 
-	return adreno_get_firmware(adreno_dev, gen7_core->sqefw_name, sqe_fw);
+	ret = adreno_get_firmware(adreno_dev, gen7_core->sqefw_name, sqe_fw,
+			!gen7_core->sqefw_bak_name);
+	if (ret && gen7_core->sqefw_bak_name)
+		ret = adreno_get_firmware(adreno_dev, gen7_core->sqefw_bak_name, sqe_fw, true);
+
+	return ret;
 }
 
 /* CP Interrupt bits */
@@ -2087,6 +2094,8 @@ int gen7_perfcounter_update(struct adreno_device *adreno_dev,
 	u32 offset = ((lock->ifpc_list_len + lock->preemption_list_len) * 2) +
 			(gen7_dev->ext_pwrup_list_len * 3);
 	u32 *data = ptr + sizeof(*lock);
+	u64 reglist_size_dwords = adreno_dev->pwrup_reglist->size / sizeof(u32);
+	u64 lock_size_dwords = sizeof(*lock) / sizeof(u32);
 	int i;
 	u16 perfcntr_list_len = lock->dynamic_list_len - gen7_dev->ext_pwrup_list_len;
 	bool select_reg_present = false;
@@ -2116,8 +2125,8 @@ int gen7_perfcounter_update(struct adreno_device *adreno_dev,
 	}
 
 	/* Ensure there is enough space in the reglist buffer for new triplets */
-	if ((!select_reg_present) && (offset + (pending_triplets * 3)) >=
-		(adreno_dev->pwrup_reglist->size / sizeof(u32))) {
+	if ((!select_reg_present) && ((offset + (pending_triplets * 3) + lock_size_dwords) >=
+		reglist_size_dwords)) {
 		ret = -ENOSPC;
 		goto err;
 	}

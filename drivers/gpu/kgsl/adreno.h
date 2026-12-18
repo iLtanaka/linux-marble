@@ -194,6 +194,8 @@
 #define ADRENO_TSENSE_DYNAMIC_PERIOD BIT(27)
 /* Enable GMU Based AB voting */
 #define ADRENO_GMU_AB BIT(28)
+/* Enable GMU Fast Context Destroy optimization */
+#define ADRENO_GMU_FAST_CONTEXT_DESTROY BIT(29)
 /*
  * The target uses the GPU_CX_MISC_SW_FUSE_FREQ_LIMIT_STATUS register to
  * get combined (HW + SW) speedbin when no nvmem speed_bin cell exists.
@@ -326,6 +328,10 @@ enum adreno_gpurev {
 	ADRENO_REV_GEN8_6_0 = ADRENO_GPUREV_VALUE(8, 6, 0),
 	ADRENO_REV_GEN8_8_0 = ADRENO_GPUREV_VALUE(8, 8, 0),
 	ADRENO_REV_GEN8_9_0 = ADRENO_GPUREV_VALUE(8, 9, 0),
+	ADRENO_REV_GEN8_10_0 = ADRENO_GPUREV_VALUE(8, 10, 0),
+	ADRENO_REV_GEN8_11_0 = ADRENO_GPUREV_VALUE(8, 11, 0),
+	ADRENO_REV_GEN8_11_1 = ADRENO_GPUREV_VALUE(8, 11, 1),
+	ADRENO_REV_GEN8_14_0 = ADRENO_GPUREV_VALUE(8, 14, 0),
 };
 
 #define ADRENO_SOFT_FAULT BIT(0)
@@ -613,6 +619,10 @@ struct adreno_gpu_core {
 	u32 highest_bank_bit;
 	/** @gpu_model: Gpu model name */
 	const char *gpu_model;
+	/** @smmu_aperture: List of registers and values to write for SMMU aperture */
+	const struct kgsl_regmap_list *smmu_aperture;
+	/** @smmu_aperture_count: Number of registers in @smmu_aperture */
+	u32 smmu_aperture_count;
 };
 
 /**
@@ -762,6 +772,8 @@ struct adreno_device {
 	bool dms_enabled;
 	/** @minbw_enabled: True if minbw vote is enabled */
 	bool minbw_enabled;
+	/** @malu_enabled: True if mALU is enabled */
+	bool malu_enabled;
 	/** @preempt_override: True if command line param enables preemption */
 	bool preempt_override;
 	struct kgsl_memdesc *profile_buffer;
@@ -812,6 +824,8 @@ struct adreno_device {
 	void *gpumv_llc_slice;
 	bool gpumv_llc_slice_enable;
 	unsigned int zap_loaded;
+	/** @zap_enabled: True when zap-shader is present */
+	bool zap_enabled;
 	/**
 	 * @critpkts: Memory descriptor for 5xx critical packets if applicable
 	 */
@@ -922,6 +936,12 @@ struct adreno_device {
 	 * registers
 	 */
 	struct adreno_ubwc_props ubwc_props;
+	/** @multidraw_mode: Whether PC unroll is enabled for multidraw **/
+	u32 multidraw_mode;
+	/** @viz_flush_draw_count: Draw count to flush visibility stream **/
+	u32 viz_flush_draw_count;
+	/** @viz_flush_prim_count: Prim count to flush visibility stream **/
+	u32 viz_flush_prim_count;
 };
 
 /* Time to wait for suspend recovery gate to complete */
@@ -968,6 +988,10 @@ enum adreno_device_flags {
 	ADRENO_DEVICE_RESET_RECOVERY = 18,
 	/** @ADRENO_DEVICE_FIRST_BOOT_DONE: Set if the ADRENO device first boot is done */
 	ADRENO_DEVICE_FIRST_BOOT_DONE = 19,
+	/** @ADRENO_DEVICE_FAST_CONTEXT_DESTROY: Set if fast context destroy is enabled on GMU */
+	ADRENO_DEVICE_FAST_CONTEXT_DESTROY = 20,
+	/** @ADRENO_DEVICE_ALLOW_MALU_WORKLOAD: mALU workload is supported by GMU and GPU */
+	ADRENO_DEVICE_ALLOW_MALU_WORKLOAD = 21,
 };
 
 /**
@@ -1505,6 +1529,10 @@ ADRENO_TARGET(gen8_5_0, ADRENO_REV_GEN8_5_0)
 ADRENO_TARGET(gen8_6_0, ADRENO_REV_GEN8_6_0)
 ADRENO_TARGET(gen8_8_0, ADRENO_REV_GEN8_8_0)
 ADRENO_TARGET(gen8_9_0, ADRENO_REV_GEN8_9_0)
+ADRENO_TARGET(gen8_10_0, ADRENO_REV_GEN8_10_0)
+ADRENO_TARGET(gen8_11_0, ADRENO_REV_GEN8_11_0)
+ADRENO_TARGET(gen8_11_1, ADRENO_REV_GEN8_11_1)
+ADRENO_TARGET(gen8_14_0, ADRENO_REV_GEN8_14_0)
 
 static inline int adreno_is_gen7_9_x(struct adreno_device *adreno_dev)
 {
@@ -1529,6 +1557,12 @@ static inline int adreno_is_gen7_2_x_family(struct adreno_device *adreno_dev)
 		adreno_is_gen7_9_x(adreno_dev) || adreno_is_gen7_14_0_family(adreno_dev) ||
 		adreno_is_gen7_11_0(adreno_dev) || adreno_is_gen7_15_0(adreno_dev) ||
 		adreno_is_gen7_13_0(adreno_dev);
+}
+
+static inline int adreno_is_gen8_11_x(struct adreno_device *adreno_dev)
+{
+	return adreno_is_gen8_11_0(adreno_dev) || adreno_is_gen8_11_1(adreno_dev) ||
+		adreno_is_gen8_14_0(adreno_dev);
 }
 
 static inline int adreno_is_gen8_2_x(struct adreno_device *adreno_dev)
@@ -1839,6 +1873,18 @@ static inline bool adreno_is_preemption_enabled(
 	return test_bit(ADRENO_DEVICE_PREEMPTION, &adreno_dev->priv);
 }
 
+/**
+ * adreno_is_fast_context_destroy_enabled() - Check whether the GMU fast context
+ * destroy optimization is statically enabled and if the GMU supports the
+ * capability.
+ * @adreno_dev: Pointer to the adreno_device struct
+ */
+static inline bool adreno_is_fast_context_destroy_enabled(
+				struct adreno_device *adreno_dev)
+{
+	return test_bit(ADRENO_DEVICE_FAST_CONTEXT_DESTROY, &adreno_dev->priv);
+}
+
 
 /**
  * adreno_preemption_feature_set() - Check whether adreno preemption feature is statically enabled
@@ -2056,6 +2102,8 @@ int adreno_request_firmware(const struct firmware **fw,
  * @adreno_dev: An Adreno GPU device handle
  * @fwfile: Firmware file to load
  * @firmware: A &struct adreno_firmware container for the firmware.
+ * @log_error: Whether to log an error on failure (pass false when a further
+ * fallback attempt will be made for this firmware)
  *
  * Load the specified firmware file into the memdesc in &struct adreno_firmware
  * and get the size and version from the data.
@@ -2063,7 +2111,7 @@ int adreno_request_firmware(const struct firmware **fw,
  * Return: 0 on success or negative on failure
  */
 int adreno_get_firmware(struct adreno_device *adreno_dev,
-		const char *fwfile, struct adreno_firmware *firmware);
+		const char *fwfile, struct adreno_firmware *firmware, bool log_error);
 /**
  * adreno_zap_shader_load - Helper function for loading the zap shader
  * adreno_dev: A handle to an Adreno GPU device
