@@ -167,14 +167,19 @@ static int ov64b40_start_streaming(struct ov64b40 *ov64b40,
 	return 0;
 
 error_power_off:
-	pm_runtime_put(ov64b40->dev);
+	pm_runtime_put_sync_suspend(ov64b40->dev);
 	return ret;
 }
 
 static int ov64b40_stop_streaming(struct ov64b40 *ov64b40)
 {
+	int ret;
+
 	cci_write(ov64b40->cci, OV64B40_REG_STREAM, 0x00, NULL);
-	pm_runtime_put(ov64b40->dev);
+
+	ret = pm_runtime_put_sync_suspend(ov64b40->dev);
+	if (ret < 0)
+		dev_err(ov64b40->dev, "failed to suspend: %d\n", ret);
 
 	return 0;
 }
