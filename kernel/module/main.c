@@ -2949,6 +2949,12 @@ static bool blacklisted(const char *module_name)
 	}
 	return false;
 }
+
+bool module_is_blacklisted(const char *module_name)
+{
+	return blacklisted(module_name);
+}
+EXPORT_SYMBOL_GPL(module_is_blacklisted);
 core_param(module_blacklist, module_blacklist, charp, 0400);
 
 static struct module *layout_and_allocate(struct load_info *info, int flags)

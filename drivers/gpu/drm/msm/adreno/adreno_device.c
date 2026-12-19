@@ -6,6 +6,8 @@
  * Copyright (c) 2014,2017 The Linux Foundation. All rights reserved.
  */
 
+#include <linux/module.h>
+
 #include "adreno_gpu.h"
 
 bool hang_debug = false;
@@ -184,6 +186,17 @@ static int find_chipid(struct device_node *node, uint32_t *chipid)
 	return 0;
 }
 
+bool adreno_kgsl_active(void)
+{
+	if (!IS_ENABLED(CONFIG_QCOM_KGSL))
+		return false;
+
+	if (IS_MODULE(CONFIG_QCOM_KGSL) && module_is_blacklisted("msm_kgsl"))
+		return false;
+
+	return true;
+}
+
 bool adreno_has_gpu(struct device_node *node)
 {
 	const struct adreno_info *info;
@@ -191,6 +204,15 @@ bool adreno_has_gpu(struct device_node *node)
 	int ret;
 
 	if (skip_gpu)
+		return false;
+
+	/*
+	 * Hybrid KGSL DT node: keep the GPU reserved for msm_kgsl while KGSL
+	 * is active.  If msm_kgsl is blacklisted, let the mainline Adreno
+	 * driver probe the same node instead.
+	 */
+	if (of_device_is_compatible(node, "qcom,kgsl-3d0") &&
+	    adreno_kgsl_active())
 		return false;
 
 	ret = find_chipid(node, &chip_id);
@@ -309,13 +331,13 @@ static const struct of_device_id dt_match[] = {
 	/* for compatibility with imx5 gpu: */
 	{ .compatible = "amd,imageon" },
 	/*
-	 * NOTE: "qcom,kgsl-3d0" intentionally removed.
-	 *
-	 * That compatible belongs to KGSL (msm_kgsl). If msm adreno matched
-	 * it, msm (built-in) would bind the GPU platform_device before
-	 * msm_kgsl.ko gets a chance to load, and KGSL could never acquire
-	 * the GPU node. Display still works because KMS runs without GPU.
+	 * Hybrid KGSL DT nodes also advertise these bindings so the
+	 * mainline driver can drive the GPU when msm_kgsl is blacklisted.
+	 * adreno_has_gpu() rejects them while KGSL is active, leaving
+	 * them for msm_kgsl to bind.
 	 */
+	{ .compatible = "qcom,adreno-gpu-gen7-4-0" },
+	{ .compatible = "qcom,kgsl-3d0" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, dt_match);

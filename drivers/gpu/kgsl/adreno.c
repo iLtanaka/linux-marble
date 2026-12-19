@@ -957,6 +957,17 @@ static u32 fuse_to_supp_hw(const struct adreno_gpu_core *gpucore, u32 fuse)
 	return UINT_MAX;
 }
 
+static bool adreno_has_legacy_pwrlevels(struct device_node *node)
+{
+	struct device_node *child = of_get_child_by_name(node, "qcom,gpu-pwrlevels");
+
+	if (!child)
+		return false;
+
+	of_node_put(child);
+	return true;
+}
+
 static int adreno_setup_speedbin(struct kgsl_device *device)
 {
 	struct platform_device *pdev = device->pdev;
@@ -992,6 +1003,14 @@ static int adreno_setup_speedbin(struct kgsl_device *device)
 		return ret;
 
 	device->speed_bin = speedbin;
+
+	/*
+	 * Hybrid DT keeps operating-points-v2 for the mainline fallback
+	 * while KGSL uses qcom,gpu-pwrlevels.  Prefer the legacy table
+	 * when both are present so KGSL builds its OPPs from it.
+	 */
+	if (adreno_has_legacy_pwrlevels(pdev->dev.of_node))
+		return 0;
 
 	node = of_parse_phandle(pdev->dev.of_node, "operating-points-v2", 0);
 	if (!node)
@@ -1468,10 +1487,12 @@ static int adreno_of_get_power(struct adreno_device *adreno_dev,
 		struct platform_device *pdev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
-	struct device_node *node;
+	struct device_node *node = NULL;
 	int ret;
 
-	node = of_parse_phandle(pdev->dev.of_node, "operating-points-v2", 0);
+	if (!adreno_has_legacy_pwrlevels(pdev->dev.of_node))
+		node = of_parse_phandle(pdev->dev.of_node,
+					"operating-points-v2", 0);
 
 	if (node && of_device_is_compatible(node, "operating-points-v2")) {
 		ret = adreno_of_parse_pwrlevels(adreno_dev);
@@ -1480,6 +1501,7 @@ static int adreno_of_get_power(struct adreno_device *adreno_dev,
 	} else
 		ret = adreno_of_get_legacy_pwrlevels_bins(adreno_dev, pdev->dev.of_node);
 
+	of_node_put(node);
 	if (ret)
 		return ret;
 

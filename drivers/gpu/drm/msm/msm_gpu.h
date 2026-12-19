@@ -778,6 +778,7 @@ void msm_gpu_cleanup(struct msm_gpu *gpu);
 struct msm_gpu *adreno_load_gpu(struct drm_device *dev);
 int adreno_system_suspend(struct device *dev);
 bool adreno_has_gpu(struct device_node *node);
+bool adreno_kgsl_active(void);
 void __init adreno_register(void);
 void __exit adreno_unregister(void);
 

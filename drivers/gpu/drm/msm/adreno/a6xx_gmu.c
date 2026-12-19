@@ -2634,6 +2634,16 @@ static const struct component_ops a6xx_gmu_bind_ops = {
 
 static int a6xx_gmu_probe(struct platform_device *pdev)
 {
+	/*
+	 * Hybrid KGSL DT: the GMU node also carries the mainline
+	 * compatibles, but while KGSL is active it must stay unbound for
+	 * msm_kgsl.  When msm_kgsl is blacklisted, let mainline bind it.
+	 */
+	if ((of_device_is_compatible(pdev->dev.of_node, "qcom,gen7-gmu") ||
+	     of_device_is_compatible(pdev->dev.of_node, "qcom,gen8-gmu")) &&
+	    adreno_kgsl_active())
+		return -ENODEV;
+
 	return component_add(&pdev->dev, &a6xx_gmu_bind_ops);
 }
 

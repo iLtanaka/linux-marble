@@ -1503,7 +1503,11 @@ static const struct adreno_info a7xx_gpus[] = {
 			{ 142, 3 },
 		),
 	}, {
-		.chip_ids = ADRENO_CHIP_IDS(0x07030001),
+		/*
+		 * 0x07030002 is the A730v3 used on SM7475 / marble; it uses
+		 * the same A730 firmware and programming as 0x07030001.
+		 */
+		.chip_ids = ADRENO_CHIP_IDS(0x07030001, 0x07030002),
 		.family = ADRENO_7XX_GEN1,
 		.fw = {
 			[ADRENO_FW_SQE] = "a730_sqe.fw",

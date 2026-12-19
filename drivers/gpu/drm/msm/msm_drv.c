@@ -1075,14 +1075,13 @@ static const struct of_device_id msm_gpu_match[] = {
 	{ .compatible = "qcom,adreno-3xx" },
 	{ .compatible = "amd,imageon" },
 	/*
-	 * NOTE: "qcom,kgsl-3d0" intentionally NOT listed here.
-	 *
-	 * That compatible is owned by KGSL (msm_kgsl). If msm listed it,
-	 * adreno (msm) would bind to the GPU node and KGSL could never
-	 * acquire it. KMS still works on such DTs because
-	 * msm_separate_gpu_kms_components() returns true when no recognized
-	 * Adreno GPU is present.
+	 * Hybrid KGSL DT nodes advertise both bindings. Include them here
+	 * so adreno_has_gpu() can decide: while KGSL is active it reports
+	 * no usable GPU, keeping the display-only KMS path; when msm_kgsl
+	 * is blacklisted it accepts the node and msm binds the GPU.
 	 */
+	{ .compatible = "qcom,adreno-gpu-gen7-4-0" },
+	{ .compatible = "qcom,kgsl-3d0" },
 	{ },
 };
 
