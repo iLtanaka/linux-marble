@@ -2288,3 +2288,40 @@
 		};
 	};
 };
+
+/* NXP SNxxx NFC controller on QUPv3 SE9 (i2c@a84000) */
+&i2c9 {
+	clock-frequency = <1000000>;
+	status = "okay";
+
+	nfc@28 {
+		compatible = "qcom,sn-nci";
+		reg = <0x28>;
+
+		interrupts-extended = <&tlmm 46 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-gpios = <&tlmm 46 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 45 GPIO_ACTIVE_HIGH>;
+		clock-request-gpios = <&tlmm 35 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&pm8350_s10>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_int_default &nfc_enable_default>;
+	};
+};
+
+&tlmm {
+	nfc_int_default: nfc-int-default-state {
+		pins = "gpio46";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	nfc_enable_default: nfc-enable-default-state {
+		pins = "gpio34", "gpio45", "gpio35";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};

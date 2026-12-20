@@ -52,6 +52,7 @@ Devices and I/O
    iommufd
    media/index
    dcdbas
+   nfc-nxp-sn
    vduse
    isapnp
 
