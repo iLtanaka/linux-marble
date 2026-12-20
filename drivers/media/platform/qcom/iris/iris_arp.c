@@ -52,7 +52,7 @@ int iris_arp_pool_init(struct iris_core *core)
 	void *vaddr;
 	int ret;
 
-	np = of_get_child_by_name(core->dev->of_node, "non-pixel");
+	np = of_get_child_by_name(core->dev->of_node, "secure-non-pixel");
 	if (!np)
 		return 0;
 
@@ -63,7 +63,7 @@ int iris_arp_pool_init(struct iris_core *core)
 
 	ret = of_reserved_mem_region_to_resource(np, 0, &res);
 	if (ret) {
-		dev_err(core->dev, "non-pixel: no memory-region: %d\n", ret);
+		dev_err(core->dev, "secure-non-pixel: no memory-region: %d\n", ret);
 		goto err_put_node;
 	}
 
@@ -101,7 +101,7 @@ int iris_arp_pool_init(struct iris_core *core)
 
 	ret = of_dma_configure(&pdev->dev, np, true);
 	if (ret) {
-		dev_err(core->dev, "non-pixel: dma configure failed: %d\n", ret);
+		dev_err(core->dev, "secure-non-pixel: dma configure failed: %d\n", ret);
 		goto err_unregister;
 	}
 
@@ -113,7 +113,7 @@ int iris_arp_pool_init(struct iris_core *core)
 
 	ret = iommu_attach_device(domain, &pdev->dev);
 	if (ret) {
-		dev_err(core->dev, "non-pixel: attach failed: %d\n", ret);
+		dev_err(core->dev, "secure-non-pixel: attach failed: %d\n", ret);
 		goto err_domain_free;
 	}
 
@@ -122,14 +122,14 @@ int iris_arp_pool_init(struct iris_core *core)
 
 	ret = iris_arp_assign(core, true);
 	if (ret) {
-		dev_err(core->dev, "non-pixel: assign to CP_NON_PIXEL failed: %d\n", ret);
+		dev_err(core->dev, "secure-non-pixel: assign to CP_NON_PIXEL failed: %d\n", ret);
 		goto err_detach;
 	}
 
 	ret = iommu_map(domain, arp->iova_top - arp->size, arp->base, arp->size,
 			IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
 	if (ret) {
-		dev_err(core->dev, "non-pixel: map failed: %d\n", ret);
+		dev_err(core->dev, "secure-non-pixel: map failed: %d\n", ret);
 		goto err_reclaim;
 	}
 
@@ -143,7 +143,7 @@ int iris_arp_pool_init(struct iris_core *core)
 err_reclaim:
 	if (iris_arp_assign(core, false)) {
 		/* Still owned by CP_NON_PIXEL: never hand it back */
-		dev_err(core->dev, "non-pixel: reclaim failed, leaking carveout\n");
+		dev_err(core->dev, "secure-non-pixel: reclaim failed, leaking carveout\n");
 	}
 err_detach:
 	iommu_detach_device(domain, &pdev->dev);
@@ -168,7 +168,7 @@ void iris_arp_pool_deinit(struct iris_core *core)
 
 	iommu_unmap(arp->domain, arp->iova_top - arp->size, arp->size);
 	if (iris_arp_assign(core, false))
-		dev_err(core->dev, "non-pixel: reclaim failed, leaking carveout\n");
+		dev_err(core->dev, "secure-non-pixel: reclaim failed, leaking carveout\n");
 
 	iommu_detach_device(arp->domain, arp->dev);
 	iommu_domain_free(arp->domain);
