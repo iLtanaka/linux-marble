@@ -222,6 +222,22 @@
 		};
 	};
 
+	/* Side-mounted FPC 1540 fingerprint sensor; shared GPIOs are claimed only on HAL request. */
+	fingerprint-fpc {
+		compatible = "fpc,fpc1020";
+		interrupt-parent = <&tlmm>;
+		interrupts = <40 IRQ_TYPE_EDGE_RISING>;
+		irq-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 41 GPIO_ACTIVE_HIGH>;
+		fp_vdd_vreg-supply = <&pm8350c_l1>;
+
+		pinctrl-names = "fpc1020_reset_reset", "fpc1020_reset_active",
+				"fpc1020_irq_active";
+		pinctrl-0 = <&fp_reset_default>;
+		pinctrl-1 = <&fp_reset_active>;
+		pinctrl-2 = <&fp_irq_default>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -421,6 +437,14 @@
 	regulators-1 {
 		compatible = "qcom,pm8350c-rpmh-regulators";
 		qcom,pmic-id = "c";
+
+		/* side fingerprint sensor 1.8 V (stock L1C) */
+		pm8350c_l1: ldo1 {
+			regulator-name = "pm8350c_l1";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 
 		/* WCD9385 micbias supply (stock cdc-vdd-mic-bias) */
 		pm8350c_bob: bob {
@@ -1185,6 +1209,29 @@
 	 * downstream cape driver (0xf000000 + 0x100000 + 0x1000*id).
 	 */
 	gpio-reserved-ranges = <28 4>, <36 4>;
+
+	fp_irq_default: fp-irq-default-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	fp_reset_default: fp-reset-default-state {
+		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	fp_reset_active: fp-reset-active-state {
+		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-high;
+	};
 
 	ts_reset_n: ts-reset-n-state {
 		pins = "gpio20";
