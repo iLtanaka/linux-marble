@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config NFC_NXP_SN_NCI
+	tristate "NXP SNxxx NCI I2C transport driver"
+	depends on I2C
+	help
+	  This enables the NXP SN1xx/SN220/SN300 NFC controller I2C
+	  transport driver used on Qualcomm platforms.  The NCI protocol
+	  is handled in userspace through the /dev/nq-nci character
+	  device; this driver only provides power sequencing, firmware
+	  download GPIO control, interrupt handling and the I2C transport.
+
+	  Say M if you have such a device.

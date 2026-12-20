@@ -19854,6 +19854,14 @@ S:	Orphan
 F:	Documentation/devicetree/bindings/net/nfc/nxp,nci.yaml
 F:	drivers/nfc/nxp-nci
 
+NXP SNXXX NCI I2C NFC DRIVER
+M:	hovapia30 <hovapia30@users.noreply.github.com>
+L:	oe-linux-nfc@lists.linux.dev
+S:	Maintained
+F:	Documentation/userspace-api/nfc-nxp-sn.rst
+F:	drivers/nfc/nxp-sn/
+F:	include/uapi/linux/nfc/
+
 NXP/Goodix TFA989X (TFA1) DRIVER
 M:	Stephan Gerhold <stephan@gerhold.net>
 L:	linux-sound@vger.kernel.org
