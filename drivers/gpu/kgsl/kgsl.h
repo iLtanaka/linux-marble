@@ -232,6 +232,7 @@ struct kgsl_pagetable;
 #define KGSL_WORK_PERIOD_MS	900
 
 struct kgsl_device_private;
+struct dma_resv;
 struct kgsl_event_group;
 
 typedef void (*kgsl_event_func)(struct kgsl_device *, struct kgsl_event_group *,
@@ -415,6 +416,8 @@ void kgsl_get_egl_counts(struct kgsl_mem_entry *entry,
 			int *egl_surface_count, int *egl_image_count);
 
 unsigned long kgsl_get_dmabuf_inode_number(struct kgsl_mem_entry *entry);
+
+struct dma_resv *kgsl_mem_entry_get_dma_resv(struct kgsl_mem_entry *entry);
 
 struct kgsl_mem_entry * __must_check
 kgsl_sharedmem_find(struct kgsl_process_private *private, uint64_t gpuaddr);
