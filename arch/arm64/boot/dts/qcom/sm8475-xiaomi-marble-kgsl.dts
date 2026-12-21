@@ -2309,7 +2309,14 @@
 		polling-delay-passive = <0>;
 		polling-delay = <0>;
 		thermal-governor = "user_space";
+		/*
+		 * Stock maps conn_therm to ADC_TM channel 4 (PM8350B AMUX_THM4),
+		 * which reads open-circuit (-40.96 C / -EINVAL) on Marble.
+		 * Channel 5 is already used by pa_therm0 and reads a valid
+		 * temperature, so do not expose the unbacked connector zone.
+		 */
 		thermal-sensors = <&pmk8350_adc_tm 4>;
+		status = "disabled";
 		wake-capable-sensor;
 
 		trips {
