@@ -1808,6 +1808,7 @@
 		avdd-supply = <&cam_w_avdd>;
 		dvdd-supply = <&cam_w_dvdd>;
 		dovdd-supply = <&pm8450_l4>;
+		lens-focus = <&gt9764>;
 
 		/* Android roll is 90 too, but the stock mode mirrors (0x3821): 270 is upright */
 		orientation = <1>;
@@ -1821,6 +1822,26 @@
 				remote-endpoint = <&csiphy2_ep>;
 			};
 		};
+	};
+
+	/*
+	 * Main camera VCM: Giantec GT9764 (bidirectional DAC, 512 neutral).
+	 * Address and AAC tuning come from independent GT9764 sources; enabled
+	 * for hardware bring-up testing on marble.
+	 */
+	gt9764: camera-lens@c {
+		compatible = "giantec,gt9764", "giantec,gt9769";
+		reg = <0x0c>;
+
+		vin-supply = <&pm8450_l4>;	/* 1.8 V I/O */
+		vdd-supply = <&pm8008j_l6>;	/* 2.8 V VCM */
+
+		/* K90 GT9764V reference values, not yet confirmed for marble */
+		dongwoon,aac-mode = <2>;
+		dongwoon,aac-timing = <0x07>;
+		dongwoon,clock-presc = <0>;
+
+		status = "okay";
 	};
 };
 
