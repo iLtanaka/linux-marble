@@ -2095,9 +2095,16 @@
 
 /* === KGSL OVERRIDES === */
 &gpu {
-	compatible = "qcom,adreno-gpu-gen7-4-0", "qcom,kgsl-3d0";
+	/*
+	 * Mainline fallback parses the first compatible string as the chip
+	 * ID: qcom,adreno-730.1 -> 0x07030001 -> Mesa reports FD730.  KGSL
+	 * still matches qcom,kgsl-3d0 and takes the stock A730v3 chip ID
+	 * and the Adreno 730 model name below.
+	 */
+	compatible = "qcom,adreno-730.1", "qcom,adreno-gpu-gen7-4-0", "qcom,kgsl-3d0";
 	qcom,chipid = <0x07030002>;
-	qcom,gpu-model = "Adreno725v1";
+	qcom,gpu-model = "Adreno730v3";
+	qcom,vk-device-id = <0x07030001>;
 	qcom,initial-pwrlevel = <5>;
 	qcom,no-nap;
 	qcom,min-access-length = <0x20>;
