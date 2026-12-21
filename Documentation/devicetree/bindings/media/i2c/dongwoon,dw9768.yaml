@@ -5,7 +5,7 @@
 $id: http://devicetree.org/schemas/media/i2c/dongwoon,dw9768.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Dongwoon Anatech DW9768 Voice Coil Motor (VCM) Lens
+title: Dongwoon DW9768 and Giantec GT9764/GT9769 Voice Coil Motor (VCM) Lens
 
 maintainers:
   - Dongchun Zhu <dongchun.zhu@mediatek.com>
@@ -18,11 +18,19 @@ description: |-
   integrates Advanced Actuator Control (AAC) technology and is intended for
   driving voice coil lenses in camera modules.
 
+  The Giantec GT9764 and GT9769 share the same register model. The GT9764
+  uses a bidirectional DAC where 512 is the neutral zero-current position,
+  and needs a vendor-specific mode register write during initialization.
+
 properties:
   compatible:
-    enum:
-      - dongwoon,dw9768 # for DW9768 VCM
-      - giantec,gt9769  # for GT9769 VCM
+    oneOf:
+      - enum:
+          - dongwoon,dw9768 # for DW9768 VCM
+          - giantec,gt9769  # for GT9769 VCM
+      - items:
+          - const: giantec,gt9764
+          - const: giantec,gt9769
 
   reg:
     maxItems: 1
