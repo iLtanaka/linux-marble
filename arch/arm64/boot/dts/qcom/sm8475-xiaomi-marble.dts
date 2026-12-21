@@ -955,9 +955,15 @@
 		pinctrl-0 = <&eusb2_reset_ctrl_default>;
 	};
 
+	/*
+	 * Marble has no PM8008I: nothing answers at I2C address 0x8 and the
+	 * stock DT disables pm8008i@8/pm8008i@9.  Keep the node disabled so
+	 * the regulator cell does not fail probing with -ENXIO.
+	 */
 	pm8008_i: pmic@8 {
 		compatible = "qcom,pm8008";
 		reg = <0x8>;
+		status = "disabled";
 
 		reset-gpios = <&tlmm 6 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
