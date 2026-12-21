@@ -2,6 +2,7 @@
 // Copyright (c) 2020 MediaTek Inc.
 
 #include <linux/delay.h>
+#include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
@@ -75,6 +76,23 @@
 #define DW9768_AAC_TIME_REG			0x07
 
 /*
+ * Giantec GT9764 needs one extra vendor-specific register write (0x0b = 0x03)
+ * during power-on. Its DAC is bidirectional: 512 is the zero-current neutral
+ * position, while 0 is full reverse current.
+ */
+#define GT9764_MODE_REG				0x0b
+#define GT9764_MODE_DEFAULT			0x03
+#define GT9764_NEUTRAL_POSITION			512
+#define GT9764_PD_DELAY_US			200
+/*
+ * Conservative GT9764 defaults from the K90 GT9764V reference sequence;
+ * board DTs can override the AAC settings with the dongwoon,* properties.
+ */
+#define GT9764_AAC_MODE_DEFAULT			2
+#define GT9764_AAC_TIME_DEFAULT			0x07
+#define GT9764_CLOCK_PRE_SCALE_DEFAULT		0
+
+/*
  * DW9768 requires waiting time (delay time) of t_OPR after power-up,
  * or in the case of PD reset taking place.
  */
@@ -92,6 +110,22 @@
  */
 #define DW9768_MOVE_STEPS			16
 
+/*
+ * The PM8008 regulator cell registers its LDOs one by one during probe.  With
+ * fw_devlink=permissive, the VCM may probe concurrently before the LDO6
+ * regulator device exists, so give the PMIC a short window instead of relying
+ * solely on deferred-probe wakeups for a supplier that has not finished its
+ * first probe yet.
+ */
+#define DW9768_REGULATOR_RETRIES		25
+#define DW9768_REGULATOR_RETRY_MS		20
+
+enum dw9768_model {
+	DW9768_MODEL_DW9768 = 1,
+	DW9768_MODEL_GT9769,
+	DW9768_MODEL_GT9764,
+};
+
 static const char * const dw9768_supply_names[] = {
 	"vin",	/* Digital I/O power */
 	"vdd",	/* Digital core power */
@@ -104,6 +138,8 @@ struct dw9768 {
 	struct v4l2_ctrl *focus;
 	struct v4l2_subdev sd;
 
+	enum dw9768_model model;
+	u16 position;
 	u32 aac_mode;
 	u32 aac_timing;
 	u32 clock_presc;
@@ -216,10 +252,106 @@ static int dw9768_set_dac(struct dw9768 *dw9768, u16 val)
 	return i2c_smbus_write_word_swapped(client, DW9768_MSB_ADDR, val);
 }
 
+static int dw9768_read_dac(struct dw9768 *dw9768, u16 *val)
+{
+	struct i2c_client *client = v4l2_get_subdevdata(&dw9768->sd);
+	int msb, lsb;
+
+	msb = i2c_smbus_read_byte_data(client, DW9768_MSB_ADDR);
+	if (msb < 0)
+		return msb;
+
+	lsb = i2c_smbus_read_byte_data(client, DW9768_LSB_ADDR);
+	if (lsb < 0)
+		return lsb;
+
+	*val = ((msb << 8) | lsb) & DW9768_MAX_FOCUS_POS;
+	return 0;
+}
+
+static int dw9768_gt9764_move(struct dw9768 *dw9768, u16 target)
+{
+	u16 pos = dw9768->position;
+	int ret;
+
+	while (pos != target) {
+		if (pos < target) {
+			pos += DW9768_MOVE_STEPS;
+			if (pos > target)
+				pos = target;
+		} else {
+			if (pos - target <= DW9768_MOVE_STEPS)
+				pos = target;
+			else
+				pos -= DW9768_MOVE_STEPS;
+		}
+
+		ret = dw9768_set_dac(dw9768, pos);
+		if (ret) {
+			dev_err(dw9768->sd.dev, "I2C failure: %d", ret);
+			return ret;
+		}
+
+		dw9768->position = pos;
+		usleep_range(dw9768->move_delay_us,
+			     dw9768->move_delay_us + 1000);
+	}
+
+	return 0;
+}
+
+static int dw9768_gt9764_init(struct dw9768 *dw9768)
+{
+	struct i2c_client *client = v4l2_get_subdevdata(&dw9768->sd);
+	u16 position;
+	int ret;
+
+	ret = i2c_smbus_write_byte_data(client, DW9768_RING_PD_CONTROL_REG,
+					DW9768_AAC_MODE_EN);
+	if (ret < 0)
+		return ret;
+
+	ret = i2c_smbus_write_byte_data(client, DW9768_AAC_PRESC_REG,
+					((dw9768->aac_mode << 5) &
+					 DW9768_AAC_MODE_SEL_MASK) |
+					(dw9768->clock_presc &
+					 DW9768_CLOCK_PRE_SCALE_SEL_MASK));
+	if (ret < 0)
+		return ret;
+
+	ret = i2c_smbus_write_byte_data(client, DW9768_AAC_TIME_REG,
+					dw9768->aac_timing);
+	if (ret < 0)
+		return ret;
+
+	ret = i2c_smbus_write_byte_data(client, GT9764_MODE_REG,
+					GT9764_MODE_DEFAULT);
+	if (ret < 0)
+		return ret;
+
+	ret = dw9768_read_dac(dw9768, &position);
+	if (ret < 0) {
+		dev_err(&client->dev, "failed to read VCM position: %d", ret);
+		return ret;
+	}
+
+	dw9768->position = position;
+
+	v4l2_ctrl_lock(dw9768->focus);
+	dw9768->focus->val = position;
+	dw9768->focus->cur.val = position;
+	v4l2_ctrl_unlock(dw9768->focus);
+
+	return 0;
+}
+
 static int dw9768_init(struct dw9768 *dw9768)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9768->sd);
 	int ret, val;
+
+	if (dw9768->model == DW9768_MODEL_GT9764)
+		return dw9768_gt9764_init(dw9768);
 
 	/* Reset DW9768_RING_PD_CONTROL_REG to default status 0x00 */
 	ret = i2c_smbus_write_byte_data(client, DW9768_RING_PD_CONTROL_REG,
@@ -282,6 +414,21 @@ static int dw9768_release(struct dw9768 *dw9768)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9768->sd);
 	int ret, val;
+
+	if (dw9768->model == DW9768_MODEL_GT9764) {
+		ret = dw9768_gt9764_move(dw9768, GT9764_NEUTRAL_POSITION);
+		if (ret)
+			return ret;
+
+		ret = i2c_smbus_write_byte_data(client,
+						DW9768_RING_PD_CONTROL_REG,
+						DW9768_PD_MODE_EN);
+		if (ret < 0)
+			return ret;
+
+		usleep_range(GT9764_PD_DELAY_US, GT9764_PD_DELAY_US + 100);
+		return 0;
+	}
 
 	val = round_down(dw9768->focus->val, DW9768_MOVE_STEPS);
 	for ( ; val >= 0; val -= DW9768_MOVE_STEPS) {
@@ -357,8 +504,11 @@ static int dw9768_set_ctrl(struct v4l2_ctrl *ctrl)
 	struct dw9768 *dw9768 = container_of(ctrl->handler,
 					     struct dw9768, ctrls);
 
-	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
+	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE) {
+		if (dw9768->model == DW9768_MODEL_GT9764)
+			return dw9768_gt9764_move(dw9768, ctrl->val);
 		return dw9768_set_dac(dw9768, ctrl->val);
+	}
 
 	return 0;
 }
@@ -390,12 +540,14 @@ static int dw9768_init_controls(struct dw9768 *dw9768)
 {
 	struct v4l2_ctrl_handler *hdl = &dw9768->ctrls;
 	const struct v4l2_ctrl_ops *ops = &dw9768_ctrl_ops;
+	s32 default_pos = dw9768->model == DW9768_MODEL_GT9764 ?
+			  GT9764_NEUTRAL_POSITION : 0;
 
 	v4l2_ctrl_handler_init(hdl, 1);
 
 	dw9768->focus = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE, 0,
 					  DW9768_MAX_FOCUS_POS,
-					  DW9768_FOCUS_STEPS, 0);
+					  DW9768_FOCUS_STEPS, default_pos);
 
 	if (hdl->error)
 		return hdl->error;
@@ -420,9 +572,19 @@ static int dw9768_probe(struct i2c_client *client)
 	/* Initialize subdev */
 	v4l2_i2c_subdev_init(&dw9768->sd, client, &dw9768_ops);
 
+	dw9768->model = (enum dw9768_model)(uintptr_t)i2c_get_match_data(client);
+	if (!dw9768->model)
+		dw9768->model = DW9768_MODEL_DW9768;
+
 	dw9768->aac_mode = DW9768_AAC_MODE_DEFAULT;
 	dw9768->aac_timing = DW9768_AAC_TIME_DEFAULT;
 	dw9768->clock_presc = DW9768_CLOCK_PRE_SCALE_DEFAULT;
+	if (dw9768->model == DW9768_MODEL_GT9764) {
+		dw9768->position = GT9764_NEUTRAL_POSITION;
+		dw9768->aac_mode = GT9764_AAC_MODE_DEFAULT;
+		dw9768->aac_timing = GT9764_AAC_TIME_DEFAULT;
+		dw9768->clock_presc = GT9764_CLOCK_PRE_SCALE_DEFAULT;
+	}
 
 	/* Optional indication of AAC mode select */
 	fwnode_property_read_u32(dev_fwnode(dev), "dongwoon,aac-mode",
@@ -443,10 +605,17 @@ static int dw9768_probe(struct i2c_client *client)
 	for (i = 0; i < ARRAY_SIZE(dw9768_supply_names); i++)
 		dw9768->supplies[i].supply = dw9768_supply_names[i];
 
-	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(dw9768_supply_names),
-				      dw9768->supplies);
+	for (i = 0; i < DW9768_REGULATOR_RETRIES; i++) {
+		ret = devm_regulator_bulk_get(dev,
+					      ARRAY_SIZE(dw9768_supply_names),
+					      dw9768->supplies);
+		if (ret != -EPROBE_DEFER || i == DW9768_REGULATOR_RETRIES - 1)
+			break;
+		msleep(DW9768_REGULATOR_RETRY_MS);
+	}
 	if (ret) {
-		dev_err(dev, "failed to get regulators\n");
+		dev_err(dev, "failed to get regulators: %pe\n",
+			ERR_PTR(ret));
 		return ret;
 	}
 
@@ -528,8 +697,16 @@ static void dw9768_remove(struct i2c_client *client)
 }
 
 static const struct of_device_id dw9768_of_table[] = {
-	{ .compatible = "dongwoon,dw9768" },
-	{ .compatible = "giantec,gt9769" },
+	{ .compatible = "dongwoon,dw9768",
+	  .data = (const void *)DW9768_MODEL_DW9768 },
+	/*
+	 * Keep GT9764 ahead of its GT9769 fallback so that a node with both
+	 * compatibles gets the bidirectional GT9764 model.
+	 */
+	{ .compatible = "giantec,gt9764",
+	  .data = (const void *)DW9768_MODEL_GT9764 },
+	{ .compatible = "giantec,gt9769",
+	  .data = (const void *)DW9768_MODEL_GT9769 },
 	{}
 };
 MODULE_DEVICE_TABLE(of, dw9768_of_table);
