@@ -116,7 +116,19 @@ ifndef CONFIG_QCOM_KGSL_USE_SHMEM
 	msm_kgsl-y += kgsl_pool.o
 endif
 
+# Kconfig stores string values unquoted in include/config/auto.conf
+# (simple_ondemand), whereas the Android build passes escaped values
+# (\"simple_ondemand\").  Match both so that the MSM governors are only
+# skipped when the default governor really is simple_ondemand.
+KGSL_SKIP_MSM_GOVERNORS :=
+ifeq ($(CONFIG_QCOM_ADRENO_DEFAULT_GOVERNOR),simple_ondemand)
+KGSL_SKIP_MSM_GOVERNORS := y
+endif
 ifeq ($(CONFIG_QCOM_ADRENO_DEFAULT_GOVERNOR),\"simple_ondemand\")
+KGSL_SKIP_MSM_GOVERNORS := y
+endif
+
+ifdef KGSL_SKIP_MSM_GOVERNORS
 ccflags-y += -DQCOM_KGSL_SKIP_MSM_GOVERNORS
 else
 msm_kgsl-y += governor_msm_adreno_tz.o
