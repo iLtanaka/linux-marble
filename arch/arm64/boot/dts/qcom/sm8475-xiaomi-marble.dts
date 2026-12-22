@@ -1504,11 +1504,11 @@
 			"AMIC2", "MIC BIAS2",
 			"AMIC3", "MIC BIAS3",
 			"AMIC4", "MIC BIAS3",
-			"AMIC5", "MIC BIAS3",
+			"AMIC5", "MIC BIAS4",
 			"TX SWR_INPUT0", "ADC1_OUTPUT",
 			"TX SWR_INPUT1", "ADC2_OUTPUT",
-			"TX SWR_INPUT0", "ADC3_OUTPUT",
-			"TX SWR_INPUT1", "ADC4_OUTPUT";
+			"TX SWR_INPUT4", "ADC3_OUTPUT",
+			"TX SWR_INPUT5", "ADC4_OUTPUT";
 
 	wcd-playback-dai-link {
 		link-name = "WCD Playback";
@@ -1601,7 +1601,7 @@
 	wcd_tx: codec@0,3 {
 		compatible = "sdw20217010d00";
 		reg = <0 3>;
-		qcom,tx-port-mapping = <1 1 2 3>;
+		qcom,tx-port-mapping = <1 2 2 3>;
 	};
 };
 
