@@ -1168,6 +1168,8 @@
 	vcc-max-microamp = <1100000>;
 	vccq-supply = <&pm8350_l9>;
 	vccq-max-microamp = <1200000>;
+	/* same 1.2 V rail as vccq, as on sm8450-hdk/qrd */
+	vdd-hba-supply = <&pm8350_l9>;
 };
 
 &ufs_mem_phy {
