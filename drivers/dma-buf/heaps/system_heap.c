@@ -164,7 +164,9 @@ static struct sg_table *system_heap_map_dma_buf(struct dma_buf_attachment *attac
 	unsigned long attrs;
 	int ret;
 
-	attrs = cc_shared_buffer(a) ? DMA_ATTR_CC_SHARED : 0;
+	attrs = attachment->dma_map_attrs;
+	if (cc_shared_buffer(a))
+		attrs |= DMA_ATTR_CC_SHARED;
 	ret = dma_map_sgtable(attachment->dev, table, direction, attrs);
 	if (ret)
 		return ERR_PTR(ret);
@@ -178,9 +180,14 @@ static void system_heap_unmap_dma_buf(struct dma_buf_attachment *attachment,
 				      enum dma_data_direction direction)
 {
 	struct dma_heap_attachment *a = attachment->priv;
+	unsigned long attrs;
+
+	attrs = attachment->dma_map_attrs;
+	if (cc_shared_buffer(a))
+		attrs |= DMA_ATTR_CC_SHARED;
 
 	a->mapped = false;
-	dma_unmap_sgtable(attachment->dev, table, direction, 0);
+	dma_unmap_sgtable(attachment->dev, table, direction, attrs);
 }
 
 static int system_heap_dma_buf_begin_cpu_access(struct dma_buf *dmabuf,

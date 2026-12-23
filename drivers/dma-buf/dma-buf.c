@@ -1562,6 +1562,49 @@ int dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
 EXPORT_SYMBOL_NS_GPL(dma_buf_begin_cpu_access, "DMA_BUF");
 
 /**
+ * dma_buf_begin_cpu_access_partial - Prepare a partial range of a dma_buf for
+ * CPU access.
+ * @dmabuf:	[in]	buffer to prepare CPU access for.
+ * @direction:	[in]	direction of access.
+ * @offset:	[in]	start of the range within @dmabuf, in bytes.
+ * @len:	[in]	length of the range, in bytes.
+ *
+ * Calls &dma_buf_ops.begin_cpu_access_partial if provided by the exporter and
+ * waits for any implicit fences associated with @dmabuf.
+ *
+ * Returns:
+ * 0 on success or a negative error code on failure.
+ */
+int dma_buf_begin_cpu_access_partial(struct dma_buf *dmabuf,
+				     enum dma_data_direction direction,
+				     unsigned int offset, unsigned int len)
+{
+	int ret = 0;
+
+	if (WARN_ON(!dmabuf))
+		return -EINVAL;
+
+	if (offset > dmabuf->size || len > dmabuf->size - offset)
+		return -EINVAL;
+
+	might_lock(&dmabuf->resv->lock.base);
+
+	if (dmabuf->ops->begin_cpu_access_partial)
+		ret = dmabuf->ops->begin_cpu_access_partial(dmabuf, direction,
+							    offset, len);
+
+	/* Ensure that all fences are waited upon - but we first allow
+	 * the native handler the chance to do so more efficiently if it
+	 * chooses. A double invocation here will be reasonably cheap no-op.
+	 */
+	if (ret == 0)
+		ret = __dma_buf_begin_cpu_access(dmabuf, direction);
+
+	return ret;
+}
+EXPORT_SYMBOL_NS_GPL(dma_buf_begin_cpu_access_partial, "DMA_BUF");
+
+/**
  * dma_buf_end_cpu_access - Must be called after accessing a dma_buf from the
  * cpu in the kernel context. Calls end_cpu_access to allow exporter-specific
  * actions. Coherency is only guaranteed in the specified range for the
@@ -1589,6 +1632,40 @@ int dma_buf_end_cpu_access(struct dma_buf *dmabuf,
 }
 EXPORT_SYMBOL_NS_GPL(dma_buf_end_cpu_access, "DMA_BUF");
 
+/**
+ * dma_buf_end_cpu_access_partial - Complete a partial range of a dma_buf after
+ * CPU access.
+ * @dmabuf:	[in]	buffer to complete CPU access for.
+ * @direction:	[in]	direction of access.
+ * @offset:	[in]	start of the range within @dmabuf, in bytes.
+ * @len:	[in]	length of the range, in bytes.
+ *
+ * Calls &dma_buf_ops.end_cpu_access_partial if provided by the exporter.
+ *
+ * Returns:
+ * 0 on success or a negative error code on failure.
+ */
+int dma_buf_end_cpu_access_partial(struct dma_buf *dmabuf,
+				   enum dma_data_direction direction,
+				   unsigned int offset, unsigned int len)
+{
+	int ret = 0;
+
+	if (WARN_ON(!dmabuf))
+		return -EINVAL;
+
+	if (offset > dmabuf->size || len > dmabuf->size - offset)
+		return -EINVAL;
+
+	might_lock(&dmabuf->resv->lock.base);
+
+	if (dmabuf->ops->end_cpu_access_partial)
+		ret = dmabuf->ops->end_cpu_access_partial(dmabuf, direction,
+							  offset, len);
+
+	return ret;
+}
+EXPORT_SYMBOL_NS_GPL(dma_buf_end_cpu_access_partial, "DMA_BUF");
 
 /**
  * dma_buf_mmap - Setup up a userspace mmap with the given vma
@@ -1752,6 +1829,33 @@ void dma_buf_vunmap_unlocked(struct dma_buf *dmabuf, struct iosys_map *map)
 	dma_resv_unlock(dmabuf->resv);
 }
 EXPORT_SYMBOL_NS_GPL(dma_buf_vunmap_unlocked, "DMA_BUF");
+
+/**
+ * dma_buf_get_flags - Get the exporter-specific flags of a dma_buf.
+ * @dmabuf:	[in]	buffer to query.
+ * @flags:	[out]	populated with the buffer's flags.
+ *
+ * Calls &dma_buf_ops.get_flags if provided by the exporter.  Exporters which
+ * do not implement @get_flags report no flags.
+ *
+ * Returns:
+ * 0 on success or a negative error code on failure.
+ */
+int dma_buf_get_flags(struct dma_buf *dmabuf, unsigned long *flags)
+{
+	int ret = 0;
+
+	if (WARN_ON(!dmabuf || !flags))
+		return -EINVAL;
+
+	*flags = 0;
+
+	if (dmabuf->ops->get_flags)
+		ret = dmabuf->ops->get_flags(dmabuf, flags);
+
+	return ret;
+}
+EXPORT_SYMBOL_NS_GPL(dma_buf_get_flags, "DMA_BUF");
 
 #ifdef CONFIG_DEBUG_FS
 static int dma_buf_debug_show(struct seq_file *s, void *unused)
