@@ -2224,7 +2224,35 @@ static unsigned int _process_command_input(struct kgsl_device *device,
  * and the command batch's completion fence must be published in the resv of
  * every imported dma-buf it writes to (or reads from), so that other
  * drivers/compositors can see it via DMA_BUF_IOCTL_EXPORT_SYNC_FILE.
+ *
+ * The counters below are exposed read-only as
+ * /sys/class/kgsl/kgsl-3d0/implicit_sync and let userspace verify that
+ * command batches actually carry imported dma-bufs without any dmesg spam.
  */
+static atomic_t kgsl_isync_stat_commits = ATOMIC_INIT(0);
+static atomic_t kgsl_isync_stat_hits = ATOMIC_INIT(0);
+static atomic_t kgsl_isync_stat_empty = ATOMIC_INIT(0);
+static atomic_t kgsl_isync_stat_bufs_fenced = ATOMIC_INIT(0);
+static atomic_t kgsl_isync_stat_fence_err = ATOMIC_INIT(0);
+
+static ssize_t implicit_sync_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf,
+		"commit_calls_total: %d\n"
+		"commit_with_buffers: %d\n"
+		"commit_empty: %d\n"
+		"dma_bufs_fenced: %d\n"
+		"fence_create_failed: %d\n",
+		atomic_read(&kgsl_isync_stat_commits),
+		atomic_read(&kgsl_isync_stat_hits),
+		atomic_read(&kgsl_isync_stat_empty),
+		atomic_read(&kgsl_isync_stat_bufs_fenced),
+		atomic_read(&kgsl_isync_stat_fence_err));
+}
+
+static DEVICE_ATTR_RO(implicit_sync);
+
 struct kgsl_implicit_sync_item {
 	struct kgsl_mem_entry *entry;
 	struct dma_resv *resv;
@@ -2356,11 +2384,18 @@ static void kgsl_implicit_sync_commit(struct kgsl_context *context,
 	struct dma_fence *fence;
 	unsigned int i;
 
-	if (!sync->count)
+	atomic_inc(&kgsl_isync_stat_commits);
+
+	if (!sync->count) {
+		atomic_inc(&kgsl_isync_stat_empty);
 		return;
+	}
+
+	atomic_inc(&kgsl_isync_stat_hits);
 
 	fence = kgsl_sync_timeline_create_dma_fence(context, timestamp);
 	if (IS_ERR(fence)) {
+		atomic_inc(&kgsl_isync_stat_fence_err);
 		dev_err_ratelimited(context->device->dev,
 			"implicit sync: fence create failed ctx %u ts %u ret %ld\n",
 			context->id, timestamp, PTR_ERR(fence));
@@ -2375,8 +2410,10 @@ static void kgsl_implicit_sync_commit(struct kgsl_context *context,
 
 		dma_resv_lock(resv, NULL);
 		ret = dma_resv_reserve_fences(resv, 1);
-		if (!ret)
+		if (!ret) {
 			dma_resv_add_fence(resv, fence, usage);
+			atomic_inc(&kgsl_isync_stat_bufs_fenced);
+		}
 		dma_resv_unlock(resv);
 
 		if (ret)
@@ -5442,6 +5479,9 @@ static int _register_device(struct kgsl_device *device)
 
 	device->dev->dma_mask = &dma_mask;
 	device->dev->dma_parms = &dma_parms;
+
+	WARN_ON(sysfs_create_file(&device->dev->kobj,
+		&dev_attr_implicit_sync.attr));
 
 	/*
 	 * Mark KGSL device as dma coherent when io-coherency
