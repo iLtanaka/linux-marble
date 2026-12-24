@@ -21,6 +21,82 @@
 
 #include <dt-bindings/arm/qcom,ids.h>
 
+static struct socinfo *socinfo;
+static u32 socinfo_format;
+static size_t socinfo_item_size;
+
+static bool socinfo_field_valid(size_t offset, size_t size)
+{
+	return socinfo && offset <= socinfo_item_size &&
+	       size <= socinfo_item_size - offset;
+}
+
+int socinfo_get_part_count(enum subset_part_type part)
+{
+	if (part <= PART_UNKNOWN || part >= NUM_PARTS_MAX)
+		return -EINVAL;
+
+	return 1;
+}
+EXPORT_SYMBOL_GPL(socinfo_get_part_count);
+
+int socinfo_get_subpart_info(enum subset_part_type part, u32 *part_info,
+			     u32 num_parts)
+{
+	u32 num_subset_parts, offset, count, i;
+	int part_count;
+	size_t start;
+
+	if (!part_info)
+		return -EINVAL;
+
+	part_count = socinfo_get_part_count(part);
+	if (part_count <= 0)
+		return -EINVAL;
+
+	if (!socinfo || socinfo_format < SOCINFO_VERSION(0, 14))
+		return -EINVAL;
+
+	if (!socinfo_field_valid(offsetof(struct socinfo, num_subset_parts),
+				 sizeof(__le32)) ||
+	    !socinfo_field_valid(offsetof(struct socinfo,
+					  nsubset_parts_array_offset),
+				 sizeof(__le32)))
+		return -EINVAL;
+
+	num_subset_parts = le32_to_cpu(socinfo->num_subset_parts);
+	offset = le32_to_cpu(socinfo->nsubset_parts_array_offset);
+
+	if (socinfo_format >= SOCINFO_VERSION(0, 21)) {
+		if (!socinfo_field_valid(offsetof(struct socinfo, reserve1),
+					 sizeof(__le32)))
+			return -EINVAL;
+		offset = le32_to_cpu(socinfo->reserve1[0]);
+	}
+
+	if (!num_subset_parts || !offset || part >= num_subset_parts)
+		return -EINVAL;
+
+	count = num_parts < (u32)part_count ? num_parts : (u32)part_count;
+	if (!count)
+		return 0;
+
+	if (offset > socinfo_item_size ||
+	    part > (socinfo_item_size - offset) / sizeof(u32))
+		return -EINVAL;
+
+	start = offset + (size_t)part * sizeof(u32);
+	if ((size_t)count > (socinfo_item_size - start) / sizeof(u32))
+		return -EINVAL;
+
+	for (i = 0; i < count; i++)
+		part_info[i] = get_unaligned_le32((void *)socinfo + start +
+						  i * sizeof(u32));
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(socinfo_get_subpart_info);
+
 /* Helper macros to create soc_id table */
 #define qcom_board_id(id) QCOM_ID_ ## id, __stringify(id)
 #define qcom_board_id_named(id, name) QCOM_ID_ ## id, (name)
@@ -906,6 +982,16 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
 		return PTR_ERR(info);
 	}
 
+	if (item_size >= offsetofend(struct socinfo, fmt)) {
+		socinfo = info;
+		socinfo_item_size = item_size;
+		socinfo_format = le32_to_cpu(info->fmt);
+	} else {
+		socinfo = NULL;
+		socinfo_item_size = 0;
+		socinfo_format = 0;
+	}
+
 	qs = devm_kzalloc(&pdev->dev, sizeof(*qs), GFP_KERNEL);
 	if (!qs)
 		return -ENOMEM;
@@ -950,6 +1036,10 @@ static void qcom_socinfo_remove(struct platform_device *pdev)
 	soc_device_unregister(qs->soc_dev);
 
 	socinfo_debugfs_exit(qs);
+
+	socinfo = NULL;
+	socinfo_item_size = 0;
+	socinfo_format = 0;
 }
 
 static struct platform_driver qcom_socinfo_driver = {

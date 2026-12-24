@@ -3,6 +3,8 @@
 #ifndef __QCOM_SOCINFO_H__
 #define __QCOM_SOCINFO_H__
 
+#include <linux/errno.h>
+#include <linux/kconfig.h>
 #include <linux/types.h>
 
 /*
@@ -87,6 +89,44 @@ struct socinfo {
 	/* Version 21, 22, 23 */
 	__le32 reserve1[4];
 };
+
+enum subset_part_type {
+	PART_UNKNOWN,
+	PART_GPU,
+	PART_VIDEO,
+	PART_CAMERA,
+	PART_DISPLAY,
+	PART_AUDIO,
+	PART_MODEM,
+	PART_WLAN,
+	PART_COMP,
+	PART_SENSORS,
+	PART_NPU,
+	PART_SPSS,
+	PART_NAV,
+	PART_COMP1,
+	PART_DISPLAY1,
+	PART_NSP,
+	PART_EVA,
+	NUM_PARTS_MAX,
+};
+
+#if IS_ENABLED(CONFIG_QCOM_SOCINFO)
+int socinfo_get_part_count(enum subset_part_type part);
+int socinfo_get_subpart_info(enum subset_part_type part, u32 *part_info,
+			     u32 num_parts);
+#else
+static inline int socinfo_get_part_count(enum subset_part_type part)
+{
+	return -EINVAL;
+}
+
+static inline int socinfo_get_subpart_info(enum subset_part_type part,
+					   u32 *part_info, u32 num_parts)
+{
+	return -EINVAL;
+}
+#endif
 
 /* Internal feature codes */
 enum qcom_socinfo_feature_code {
