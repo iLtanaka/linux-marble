@@ -5,6 +5,7 @@
 
 #include <linux/export.h>
 #include <linux/module.h>
+#include <linux/clk/qcom.h>
 #include <linux/regmap.h>
 #include <linux/platform_device.h>
 #include <linux/clk-provider.h>
@@ -12,6 +13,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/reset-controller.h>
 #include <linux/of.h>
+#include <linux/string_choices.h>
 
 #include "common.h"
 #include "clk-alpha-pll.h"
@@ -463,6 +465,49 @@ int qcom_cc_probe_by_index(struct platform_device *pdev, int index,
 	return qcom_cc_really_probe(&pdev->dev, desc, regmap);
 }
 EXPORT_SYMBOL_GPL(qcom_cc_probe_by_index);
+
+void qcom_clk_dump(struct clk *clk, struct regulator *regulator,
+		   bool calltrace)
+{
+	struct clk_hw *hw, *parent;
+	const char *name, *parent_name = "none";
+	unsigned long rate;
+	bool enabled;
+
+	if (!IS_ERR_OR_NULL(regulator))
+		pr_info("qcom_clk_dump: regulator register dump is not supported\n");
+
+	if (IS_ERR_OR_NULL(clk))
+		return;
+
+	hw = __clk_get_hw(clk);
+	if (IS_ERR_OR_NULL(hw))
+		return;
+
+	name = clk_hw_get_name(hw);
+	if (!name)
+		name = "(unnamed)";
+
+	parent = clk_hw_get_parent(hw);
+	if (!IS_ERR_OR_NULL(parent)) {
+		parent_name = clk_hw_get_name(parent);
+		if (!parent_name)
+			parent_name = "(unnamed)";
+	}
+
+	rate = clk_hw_get_rate(hw);
+	enabled = clk_hw_is_enabled(hw);
+
+	if (calltrace) {
+		WARN(1, "clk %s: rate %lu, enabled %s, parent %s\n",
+		     name, rate, str_true_false(enabled), parent_name);
+		return;
+	}
+
+	pr_info("clk %s: rate %lu, enabled %s, parent %s\n",
+		name, rate, str_true_false(enabled), parent_name);
+}
+EXPORT_SYMBOL_GPL(qcom_clk_dump);
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("QTI Common Clock module");

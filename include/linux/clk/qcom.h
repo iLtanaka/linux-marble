@@ -12,8 +12,10 @@
 #include <linux/regmap.h>
 #include <linux/types.h>
 
+struct clk;
 struct device;
 struct platform_device;
+struct regulator;
 struct regulator_bulk_data;
 
 /**
@@ -51,6 +53,9 @@ int qcom_clk_ref_probe(struct platform_device *pdev,
 		       const struct qcom_clk_ref_desc * const *descs,
 		       size_t num_clk_refs);
 
+void qcom_clk_dump(struct clk *clk, struct regulator *regulator,
+		   bool calltrace);
+
 #else
 
 static inline int
@@ -60,6 +65,11 @@ qcom_clk_ref_probe(struct platform_device *pdev,
 		   size_t num_clk_refs)
 {
 	return -EOPNOTSUPP;
+}
+
+static inline void qcom_clk_dump(struct clk *clk, struct regulator *regulator,
+				 bool calltrace)
+{
 }
 
 #endif
