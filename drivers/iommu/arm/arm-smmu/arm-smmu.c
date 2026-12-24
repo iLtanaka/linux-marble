@@ -32,6 +32,7 @@
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/qcom-iommu-util.h>
 #include <linux/ratelimit.h>
 #include <linux/slab.h>
 #include <linux/string_choices.h>
@@ -107,6 +108,50 @@ static struct arm_smmu_domain *to_smmu_domain(struct iommu_domain *dom)
 {
 	return container_of(dom, struct arm_smmu_domain, domain);
 }
+
+static int arm_smmu_get_fault_ids(struct iommu_domain *domain,
+				  struct qcom_iommu_fault_ids *f_ids)
+{
+	struct arm_smmu_domain *smmu_domain;
+	struct arm_smmu_device *smmu;
+	u32 fsr, fsynr1;
+	int idx, ret;
+
+	if (!domain || !f_ids)
+		return -EINVAL;
+
+	smmu_domain = to_smmu_domain(domain);
+	smmu = smmu_domain->smmu;
+	if (!smmu)
+		return -EINVAL;
+
+	ret = arm_smmu_rpm_get(smmu);
+	if (ret < 0)
+		return ret;
+
+	idx = smmu_domain->cfg.cbndx;
+	fsr = arm_smmu_cb_read(smmu, idx, ARM_SMMU_CB_FSR);
+	if (!(fsr & ARM_SMMU_CB_FSR_FAULT)) {
+		arm_smmu_rpm_put(smmu);
+		return -EINVAL;
+	}
+
+	fsynr1 = arm_smmu_cb_read(smmu, idx, ARM_SMMU_CB_FSYNR1);
+	arm_smmu_rpm_put(smmu);
+
+	f_ids->bid = FIELD_GET(ARM_SMMU_FSYNR1_BID, fsynr1);
+	f_ids->pid = FIELD_GET(ARM_SMMU_FSYNR1_PID, fsynr1);
+	f_ids->mid = FIELD_GET(ARM_SMMU_FSYNR1_MID, fsynr1);
+
+	return 0;
+}
+
+int qcom_iommu_get_fault_ids(struct iommu_domain *domain,
+			     struct qcom_iommu_fault_ids *f_ids)
+{
+	return arm_smmu_get_fault_ids(domain, f_ids);
+}
+EXPORT_SYMBOL_GPL(qcom_iommu_get_fault_ids);
 
 static struct platform_driver arm_smmu_driver;
 static const struct iommu_ops arm_smmu_ops;
