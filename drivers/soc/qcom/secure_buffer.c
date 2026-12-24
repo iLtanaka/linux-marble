@@ -389,4 +389,5 @@ static void __exit qcom_secure_buffer_exit(void)
 }
 module_exit(qcom_secure_buffer_exit);
 
+MODULE_DESCRIPTION("Qualcomm Technologies, Inc. Secure Buffer driver");
 MODULE_LICENSE("GPL");
