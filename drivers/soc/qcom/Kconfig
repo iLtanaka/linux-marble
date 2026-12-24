@@ -229,6 +229,14 @@ config QCOM_OPLUS_PROJECT
 	  that OnePlus bootloaders leave in SMEM, for the modem's storage
 	  service.
 
+config MSM_MMRM
+	tristate "Qualcomm MMRM client API stub"
+	help
+	  Export the Qualcomm MMRM client API used by camera drivers.
+	  Scaling support is reported as unavailable so clients keep using
+	  their regular clock rate paths. This does not implement the
+	  Qualcomm MMRM firmware interface.
+
 config QCOM_SOCINFO
 	tristate "Qualcomm socinfo driver"
 	depends on QCOM_SMEM
