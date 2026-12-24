@@ -408,3 +408,12 @@ config IOMMU_DEBUG_PAGEALLOC
 endif # IOMMU_SUPPORT
 
 source "drivers/iommu/generic_pt/Kconfig"
+
+config QCOM_LAZY_MAPPING
+	tristate "Qualcomm MSM lazy DMA/IOMMU mapping"
+	depends on IOMMU_SUPPORT
+	help
+	  Choose this option to enable the MSM lazy IOMMU mapping scheme
+	  used by the QCOM DMA-BUF heaps and KGSL.  Mappings survive
+	  unmap and are torn down when the buffer is freed.  If in doubt,
+	  say M here.
