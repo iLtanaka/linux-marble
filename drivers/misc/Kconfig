@@ -586,6 +586,7 @@ source "drivers/misc/keba/Kconfig"
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"
+source "drivers/misc/hwid/Kconfig"
 config OPLUS_UFF_FP
 	tristate "OnePlus Aston UFF fingerprint platform control"
 	depends on OF && GPIOLIB && REGULATOR
