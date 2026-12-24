@@ -3,6 +3,11 @@ config QCOM_KGSL
 	tristate "Qualcomm Technologies, Inc. 3D Graphics driver"
 	depends on ARCH_QCOM
 	depends on NVMEM_QCOM_QFPROM || QCOM_QFPROM
+	# KGSL imports dma-bufs which are exported through the QCOM mem-buf
+	# driver (mem_buf_dma_buf_copy_vmperm()/exclusive_owner()); the
+	# tristate dependency keeps KGSL from being built-in while mem-buf
+	# is a module.
+	depends on QCOM_MEM_BUF
 	select QCOM_MDT_LOADER
 	select INTERVAL_TREE
 	select TRACE_GPU_MEM
