@@ -11,6 +11,8 @@
 
 #include <linux/types.h>
 
+struct dma_buf;
+struct device;
 struct dma_heap;
 
 /**
@@ -24,6 +26,7 @@ struct dma_heap_ops {
 				    unsigned long len,
 				    u32 fd_flags,
 				    u64 heap_flags);
+	long (*get_pool_size)(struct dma_heap *heap);
 };
 
 /**
@@ -45,6 +48,15 @@ void *dma_heap_get_drvdata(struct dma_heap *heap);
 const char *dma_heap_get_name(struct dma_heap *heap);
 
 struct dma_heap *dma_heap_add(const struct dma_heap_export_info *exp_info);
+
+struct device *dma_heap_get_dev(struct dma_heap *heap);
+struct dma_heap *dma_heap_find(const char *name);
+void dma_heap_put(struct dma_heap *heap);
+struct dma_buf *dma_heap_buffer_alloc(struct dma_heap *heap, size_t len,
+				      u32 fd_flags, u64 heap_flags);
+void dma_heap_buffer_free(struct dma_buf *dmabuf);
+int dma_heap_bufferfd_alloc(struct dma_heap *heap, size_t len,
+			    u32 fd_flags, u64 heap_flags);
 
 extern bool mem_accounting;
 
