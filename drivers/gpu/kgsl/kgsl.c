@@ -10,7 +10,6 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/dma-buf.h>
-#include <linux/dma-resv.h>
 #include <linux/dma-map-ops.h>
 #include <linux/fdtable.h>
 #include <linux/io.h>
@@ -23,7 +22,6 @@
 #include <linux/of_fdt.h>
 #include <linux/pm_runtime.h>
 #include <linux/security.h>
-#include <linux/slab.h>
 #include <linux/sort.h>
 #include <linux/string_helpers.h>
 #include <linux/version.h>
@@ -383,25 +381,6 @@ static const struct kgsl_memdesc_ops kgsl_dmabuf_ops = {
 	.free = kgsl_destroy_ion,
 	.put_gpuaddr = kgsl_unmap_and_put_gpuaddr,
 };
-
-struct dma_resv *kgsl_mem_entry_get_dma_resv(struct kgsl_mem_entry *entry)
-{
-	struct kgsl_dma_buf_meta *metadata;
-
-	if (!entry || entry->memdesc.ops != &kgsl_dmabuf_ops)
-		return NULL;
-
-	metadata = entry->priv_data;
-	if (!metadata || !metadata->dmabuf)
-		return NULL;
-
-	return metadata->dmabuf->resv;
-}
-#else
-struct dma_resv *kgsl_mem_entry_get_dma_resv(struct kgsl_mem_entry *entry)
-{
-	return NULL;
-}
 #endif
 
 static void kgsl_destroy_anon(struct kgsl_memdesc *memdesc)
@@ -2216,196 +2195,6 @@ static unsigned int _process_command_input(struct kgsl_device *device,
 	return 0;
 }
 
-/*
- * Implicit dma-buf synchronization for GPU command batches.
- *
- * Any imported dma-buf used by a command batch must wait for fences left in
- * its reservation object by previous writers/readers before the GPU starts,
- * and the command batch's completion fence must be published in the resv of
- * every imported dma-buf it writes to (or reads from), so that other
- * drivers/compositors can see it via DMA_BUF_IOCTL_EXPORT_SYNC_FILE.
- */
-struct kgsl_implicit_sync_item {
-	struct kgsl_mem_entry *entry;
-	struct dma_resv *resv;
-	bool write;
-};
-
-struct kgsl_implicit_sync {
-	struct kgsl_implicit_sync_item *items;
-	unsigned int count;
-	unsigned int capacity;
-};
-
-static void kgsl_implicit_sync_cleanup(struct kgsl_implicit_sync *sync)
-{
-	unsigned int i;
-
-	for (i = 0; i < sync->count; i++)
-		kgsl_mem_entry_put(sync->items[i].entry);
-
-	kfree(sync->items);
-	sync->items = NULL;
-	sync->count = 0;
-	sync->capacity = 0;
-}
-
-#ifdef CONFIG_DMA_SHARED_BUFFER
-static int kgsl_implicit_sync_add(struct kgsl_implicit_sync *sync,
-		struct kgsl_mem_entry *entry, bool write)
-{
-	struct dma_resv *resv = kgsl_mem_entry_get_dma_resv(entry);
-	struct kgsl_implicit_sync_item *items;
-	unsigned int i, newcap;
-
-	if (!resv) {
-		kgsl_mem_entry_put(entry);
-		return 0;
-	}
-
-	for (i = 0; i < sync->count; i++) {
-		if (sync->items[i].resv == resv) {
-			sync->items[i].write |= write;
-			kgsl_mem_entry_put(entry);
-			return 0;
-		}
-	}
-
-	if (sync->count == sync->capacity) {
-		newcap = sync->capacity ? sync->capacity * 2 : 8;
-		items = krealloc_array(sync->items, newcap, sizeof(*items),
-				GFP_KERNEL);
-		if (!items) {
-			kgsl_mem_entry_put(entry);
-			return -ENOMEM;
-		}
-		sync->items = items;
-		sync->capacity = newcap;
-	}
-
-	sync->items[sync->count].entry = entry;
-	sync->items[sync->count].resv = resv;
-	sync->items[sync->count].write = write;
-	sync->count++;
-
-	return 0;
-}
-
-static int kgsl_implicit_sync_prepare(struct kgsl_process_private *proc,
-		struct kgsl_drawobj_cmd *cmdobj,
-		struct kgsl_implicit_sync *sync)
-{
-	struct kgsl_memobj_node *mem;
-	struct kgsl_mem_entry *entry;
-	bool write;
-	int ret;
-
-	list_for_each_entry(mem, &cmdobj->memlist, node) {
-		if (mem->id)
-			entry = kgsl_sharedmem_find_id(proc, mem->id);
-		else
-			entry = kgsl_sharedmem_find(proc, mem->gpuaddr);
-
-		if (!entry)
-			continue;
-
-		write = !(entry->memdesc.flags & KGSL_MEMFLAGS_GPUREADONLY);
-		ret = kgsl_implicit_sync_add(sync, entry, write);
-		if (ret)
-			return ret;
-	}
-
-	/* Command buffers are read by the GPU */
-	list_for_each_entry(mem, &cmdobj->cmdlist, node) {
-		if (mem->id)
-			entry = kgsl_sharedmem_find_id(proc, mem->id);
-		else
-			entry = kgsl_sharedmem_find(proc, mem->gpuaddr);
-
-		if (!entry)
-			continue;
-
-		ret = kgsl_implicit_sync_add(sync, entry, false);
-		if (ret)
-			return ret;
-	}
-
-	return 0;
-}
-
-static int kgsl_implicit_sync_wait(struct kgsl_implicit_sync *sync)
-{
-	unsigned int i;
-
-	for (i = 0; i < sync->count; i++) {
-		long ret;
-
-		ret = dma_resv_wait_timeout(sync->items[i].resv,
-				dma_resv_usage_rw(sync->items[i].write),
-				true, MAX_SCHEDULE_TIMEOUT);
-		if (ret <= 0)
-			return ret ? (int)ret : -ETIMEDOUT;
-	}
-
-	return 0;
-}
-
-static void kgsl_implicit_sync_commit(struct kgsl_context *context,
-		u32 timestamp, struct kgsl_implicit_sync *sync)
-{
-	struct dma_fence *fence;
-	unsigned int i;
-
-	if (!sync->count)
-		return;
-
-	fence = kgsl_sync_timeline_create_dma_fence(context, timestamp);
-	if (IS_ERR(fence)) {
-		dev_err_ratelimited(context->device->dev,
-			"implicit sync: fence create failed ctx %u ts %u ret %ld\n",
-			context->id, timestamp, PTR_ERR(fence));
-		return;
-	}
-
-	for (i = 0; i < sync->count; i++) {
-		struct dma_resv *resv = sync->items[i].resv;
-		enum dma_resv_usage usage = sync->items[i].write ?
-			DMA_RESV_USAGE_WRITE : DMA_RESV_USAGE_READ;
-		int ret;
-
-		dma_resv_lock(resv, NULL);
-		ret = dma_resv_reserve_fences(resv, 1);
-		if (!ret)
-			dma_resv_add_fence(resv, fence, usage);
-		dma_resv_unlock(resv);
-
-		if (ret)
-			dev_err_ratelimited(context->device->dev,
-				"implicit sync: reserve failed ctx %u ts %u ret %d\n",
-				context->id, timestamp, ret);
-	}
-
-	dma_fence_put(fence);
-}
-#else
-static int kgsl_implicit_sync_prepare(struct kgsl_process_private *proc,
-		struct kgsl_drawobj_cmd *cmdobj,
-		struct kgsl_implicit_sync *sync)
-{
-	return 0;
-}
-
-static int kgsl_implicit_sync_wait(struct kgsl_implicit_sync *sync)
-{
-	return 0;
-}
-
-static void kgsl_implicit_sync_commit(struct kgsl_context *context,
-		u32 timestamp, struct kgsl_implicit_sync *sync)
-{
-}
-#endif
-
 long kgsl_ioctl_submit_commands(struct kgsl_device_private *dev_priv,
 				      unsigned int cmd, void *data)
 {
@@ -2413,7 +2202,6 @@ long kgsl_ioctl_submit_commands(struct kgsl_device_private *dev_priv,
 	struct kgsl_device *device = dev_priv->device;
 	struct kgsl_context *context;
 	struct kgsl_drawobj *drawobj[2];
-	struct kgsl_implicit_sync isync = {0};
 	unsigned int type;
 	long result;
 	unsigned int i = 0;
@@ -2473,22 +2261,10 @@ long kgsl_ioctl_submit_commands(struct kgsl_device_private *dev_priv,
 			if (result)
 				goto done;
 		}
-
-		result = kgsl_implicit_sync_prepare(dev_priv->process_priv,
-				cmdobj, &isync);
-		if (result)
-			goto done;
-
-		result = kgsl_implicit_sync_wait(&isync);
-		if (result)
-			goto done;
 	}
 
 	result = device->ftbl->queue_cmds(dev_priv, context, drawobj,
 			i, &param->timestamp);
-
-	if (!result)
-		kgsl_implicit_sync_commit(context, param->timestamp, &isync);
 
 done:
 	/*
@@ -2499,7 +2275,7 @@ done:
 		while (i--)
 			kgsl_drawobj_destroy(drawobj[i]);
 
-	kgsl_implicit_sync_cleanup(&isync);
+
 	kgsl_context_put(context);
 	return result;
 }
@@ -2511,7 +2287,6 @@ long kgsl_ioctl_gpu_command(struct kgsl_device_private *dev_priv,
 	struct kgsl_device *device = dev_priv->device;
 	struct kgsl_context *context;
 	struct kgsl_drawobj *drawobj[2];
-	struct kgsl_implicit_sync isync = {0};
 	unsigned int type;
 	long result;
 	unsigned int i = 0;
@@ -2581,22 +2356,10 @@ long kgsl_ioctl_gpu_command(struct kgsl_device_private *dev_priv,
 			if (result)
 				goto done;
 		}
-
-		result = kgsl_implicit_sync_prepare(dev_priv->process_priv,
-				cmdobj, &isync);
-		if (result)
-			goto done;
-
-		result = kgsl_implicit_sync_wait(&isync);
-		if (result)
-			goto done;
 	}
 
 	result = device->ftbl->queue_cmds(dev_priv, context, drawobj,
 				i, &param->timestamp);
-
-	if (!result)
-		kgsl_implicit_sync_commit(context, param->timestamp, &isync);
 
 done:
 	/*
@@ -2607,7 +2370,6 @@ done:
 		while (i--)
 			kgsl_drawobj_destroy(drawobj[i]);
 
-	kgsl_implicit_sync_cleanup(&isync);
 	kgsl_context_put(context);
 	return result;
 }

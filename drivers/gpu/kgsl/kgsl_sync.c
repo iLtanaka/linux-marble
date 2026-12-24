@@ -4,7 +4,6 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
-#include <linux/err.h>
 #include <dt-bindings/soc/qcom,ipcc.h>
 #include <linux/file.h>
 #include <linux/slab.h>
@@ -499,66 +498,6 @@ static void kgsl_sync_cancel(struct kgsl_sync_fence *kfence)
 		dma_fence_put(&kfence->fence);
 	}
 	spin_unlock(&kfence->parent->lock);
-}
-
-/**
- * kgsl_sync_timeline_create_dma_fence - Create a dma_fence on a context timeline
- * @context: KGSL context that owns the timeline
- * @timestamp: Context timestamp that signals the fence
- *
- * Creates a fence without a sync_file, for attaching to dma-buf reservation
- * objects (implicit sync). The returned fence has one reference for the
- * caller; the timeline child list holds the initial reference until the
- * fence is signaled or canceled.
- *
- * Return: fence on success, ERR_PTR() on failure.
- */
-struct dma_fence *kgsl_sync_timeline_create_dma_fence(
-		struct kgsl_context *context, unsigned int timestamp)
-{
-	struct kgsl_sync_timeline *ktimeline = context->ktimeline;
-	struct kgsl_sync_fence *kfence;
-	unsigned long flags;
-	int ret;
-
-	if (!ktimeline)
-		return ERR_PTR(-ENODEV);
-
-	if (!kref_get_unless_zero(&ktimeline->kref))
-		return ERR_PTR(-ENOENT);
-
-	kfence = kzalloc(sizeof(*kfence), GFP_KERNEL);
-	if (!kfence) {
-		kgsl_sync_timeline_put(ktimeline);
-		return ERR_PTR(-ENOMEM);
-	}
-
-	kfence->parent = ktimeline;
-	kfence->context_id = context->id;
-	kfence->timestamp = timestamp;
-
-	dma_fence_init(&kfence->fence, &kgsl_sync_fence_ops, &ktimeline->lock,
-			ktimeline->fence_context, timestamp);
-
-	/*
-	 * Take the caller reference before publishing the fence in the
-	 * timeline list: the timestamp could retire and the event worker
-	 * could drop the list reference as soon as we add it below.
-	 */
-	dma_fence_get(&kfence->fence);
-
-	spin_lock_irqsave(&ktimeline->lock, flags);
-	list_add_tail(&kfence->child_list, &ktimeline->child_list_head);
-	spin_unlock_irqrestore(&ktimeline->lock, flags);
-
-	ret = _add_fence_event(context->device, context, timestamp);
-	if (ret) {
-		kgsl_sync_cancel(kfence);
-		dma_fence_put(&kfence->fence);
-		return ERR_PTR(ret);
-	}
-
-	return &kfence->fence;
 }
 
 /**

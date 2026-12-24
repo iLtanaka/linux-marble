@@ -117,9 +117,6 @@ bool is_kgsl_fence(struct dma_fence *f);
 void kgsl_sync_timeline_signal(struct kgsl_sync_timeline *ktimeline,
 		u32 timestamp);
 
-struct dma_fence *kgsl_sync_timeline_create_dma_fence(
-		struct kgsl_context *context, unsigned int timestamp);
-
 int kgsl_hw_fence_init(struct kgsl_device *device);
 
 void kgsl_hw_fence_close(struct kgsl_device *device);
@@ -228,12 +225,6 @@ void kgsl_sync_timeline_signal(struct kgsl_sync_timeline *ktimeline,
 		u32 timestamp)
 {
 
-}
-
-static inline struct dma_fence *kgsl_sync_timeline_create_dma_fence(
-		struct kgsl_context *context, unsigned int timestamp)
-{
-	return ERR_PTR(-ENODEV);
 }
 
 int kgsl_hw_fence_soccp_vote(bool pwr_on)
