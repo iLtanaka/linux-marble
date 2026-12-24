@@ -357,7 +357,7 @@ config QCOM_UBWC_CONFIG
 
 config QCOM_SECURE_BUFFER
 	tristate "Qualcomm Technologies, Inc. Secure Buffer"
-	depends on QCOM_SCM
+	select QCOM_SCM
 	help
 	  Say y here to enable the hyp_assign_table() interface used by
 	  the QCOM DMA-BUF heaps, mem-buf and KGSL to transfer memory
