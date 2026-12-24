@@ -44,3 +44,6 @@ qcom_ice-objs			+= ice.o
 obj-$(CONFIG_QCOM_INLINE_CRYPTO_ENGINE)	+= qcom_ice.o
 obj-$(CONFIG_QCOM_PBS) +=	qcom-pbs.o
 obj-$(CONFIG_QCOM_UBWC_CONFIG) += ubwc_config.o
+obj-$(CONFIG_QCOM_SECURE_BUFFER)	+= secure_buffer.o
+obj-$(CONFIG_QCOM_MEM_BUF)		+= mem_buf.o
+mem_buf-y				:= mem-buf-dev.o mem_buf_dma_buf.o mem-buf-ids.o
