@@ -41,6 +41,7 @@ properties:
           - qcom,shikra-llcc
           - qcom,sm6350-llcc
           - qcom,sm7150-llcc
+          - qcom,sm7250-llcc
           - qcom,sm8150-llcc
           - qcom,sm8250-llcc
           - qcom,sm8350-llcc
@@ -220,6 +221,7 @@ allOf:
               - qcom,sc7280-llcc
               - qcom,sdm670-llcc
               - qcom,shikra-llcc
+              - qcom,sm7250-llcc
     then:
       properties:
         reg:

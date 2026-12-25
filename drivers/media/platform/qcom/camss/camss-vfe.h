@@ -83,7 +83,10 @@ struct vfe_output {
 	struct completion reg_update;
 };
 
+struct vfe680_iq;
+
 struct vfe_line {
+	struct vfe680_iq *iq;
 	enum vfe_line_id id;
 	struct v4l2_subdev subdev;
 	struct media_pad pads[MSM_VFE_PADS_NUM];
@@ -141,6 +144,13 @@ struct vfe_subdev_resources {
 	char *pd_name;
 	bool has_vbif;
 	char *vbif_name;
+	/* CPAS CDM change-base offset of the VFE's camera block, if any. */
+	u32 cdm_base;
+	/*
+	 * Global-reset command bits to keep set (blocks this SoC must
+	 * not reset), if any.
+	 */
+	u32 global_reset_keep;
 	const struct vfe_hw_ops *hw_ops;
 	const struct camss_formats *formats_rdi;
 	const struct camss_formats *formats_pix;
@@ -251,6 +261,8 @@ extern const struct vfe_hw_ops vfe_ops_170;
 extern const struct vfe_hw_ops vfe_ops_340;
 extern const struct vfe_hw_ops vfe_ops_480;
 extern const struct vfe_hw_ops vfe_ops_680;
+int vfe680_iq_init(struct vfe_line *line);
+void vfe680_iq_cleanup(struct vfe_line *line);
 extern const struct vfe_hw_ops vfe_ops_1080;
 extern const struct vfe_hw_ops vfe_ops_gen3;
 

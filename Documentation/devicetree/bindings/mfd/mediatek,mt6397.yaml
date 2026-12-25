@@ -81,6 +81,13 @@ properties:
 
       start-year: true
 
+      mediatek,min-year:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        description:
+          Optional epoch year offset stored as year 0 in the RTC hardware
+          registers (for example, 1968 on platforms whose bootloader and TEE
+          use a 1968 RTC epoch instead of 1900).
+
     required:
       - compatible
 

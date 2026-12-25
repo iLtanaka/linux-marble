@@ -285,6 +285,17 @@ config LEDS_LM3642
 	  converter plus 1.5A constant current driver for a high-current
 	  white LED.
 
+config LEDS_LM3644
+	tristate "LED support for TI LM3644 torch"
+	depends on LEDS_CLASS && I2C && OF
+	depends on GPIOLIB
+	select REGMAP_I2C
+	help
+	  This option enables support for the Texas Instruments LM3644 and
+	  LM3644TT dual-channel flash LED controllers, used as a torch.
+
+	  This driver can be built as a module, it will be called "leds-lm3644".
+
 config LEDS_LM3692X
 	tristate "LED support for LM3692x Chips"
 	depends on LEDS_CLASS && I2C && OF

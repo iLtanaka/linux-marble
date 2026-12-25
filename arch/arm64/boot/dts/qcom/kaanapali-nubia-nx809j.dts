@@ -312,6 +312,28 @@
 		pinctrl-names = "default";
 	};
 
+	cam_flash_temp: thermal-sensor-cam-flash {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x145>;
+		io-channel-names = "sensor-channel";
+	};
+
+	/* The thermistor stock Android throttles on (skin-msm-therm) */
+	skin_temp: thermal-sensor-skin {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x144>;
+		io-channel-names = "sensor-channel";
+	};
+
+	xo_temp: thermal-sensor-xo {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8850_vadc 0x44>;
+		io-channel-names = "sensor-channel";
+	};
+
 	/* PMH0101 GPIO 14 is also the main camera's VIO (stock cam_res_mgr) */
 	vreg_cam_vio: regulator-cam-vio {
 		compatible = "regulator-fixed";
@@ -1838,6 +1860,30 @@
 	};
 };
 
+&pmh0101_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		function-enumerator = <0>;
+		color = <LED_COLOR_ID_YELLOW>;
+		led-sources = <1>, <4>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <2000000>;
+		flash-max-timeout-us = <1280000>;
+	};
+
+	led-1 {
+		function = LED_FUNCTION_FLASH;
+		function-enumerator = <1>;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <2>, <3>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <2000000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
 &pmh0101_gpios {
 	cam_vio_en_default: cam-vio-en-default-state {
 		pins = "gpio14";
@@ -1949,6 +1995,34 @@
 	};
 };
 
+/* The board thermistors, with stock's channels and settling times. */
+&pmk8850_vadc {
+	status = "okay";
+
+	/* XO thermistor on PMK8850: SPMI bus 0, SID 0 */
+	channel@44 {
+		reg = <0x44>;
+		label = "xo_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	/* Case and camera flash thermistors on PMH0101: SPMI bus 0, SID 1 */
+	channel@144 {
+		reg = <0x144>;
+		label = "skin_msm_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+
+	channel@145 {
+		reg = <0x145>;
+		label = "cam_flash_therm";
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+	};
+};
+
 &pmih0108_e1_eusb2_repeater {
 	vdd18-supply = <&vreg_l15b_1p8>;
 	vdd3-supply = <&vreg_l5b_3p1>;
@@ -1999,6 +2073,8 @@
 &remoteproc_cdsp {
 	firmware-name = "qcom/kaanapali/nubia/nx809j/cdsp.mdt",
 			"qcom/kaanapali/nubia/nx809j/cdsp_dtb.mdt";
+
+	status = "okay";
 };
 
 &remoteproc_mpss {
@@ -2379,72 +2455,127 @@
 	remote-endpoint = <&pmic_glink_hs_in>;
 };
 
+/*
+ * The board thermistors as stock names them. Each has only a critical trip:
+ * the case and XO at 95 C, 5 C above stock's last passive trip on the case
+ * and its hot trip on the XO; the camera flash at stock's 125 C.
+ */
+&{/thermal-zones} {
+	cam-flash-thermal {
+		polling-delay = <5000>;
+
+		thermal-sensors = <&cam_flash_temp>;
+
+		trips {
+			cam-flash-critical {
+				temperature = <125000>;
+				hysteresis = <0>;
+				type = "critical";
+			};
+		};
+	};
+
+	/*
+	 * The fan follows the case, sampled every second: each trip asks for one
+	 * pwm-fan cooling level, and the highest level any trip asks for wins.
+	 *
+	 * fan0 asks for level 3, which is heard only with an ear next to the
+	 * phone, from the same temperature as fan1. While fan1 is there it
+	 * changes nothing; with fan1-fan4 disabled through their writable
+	 * trip temperatures, it keeps a quiet fan turning.
+	 */
+	skin-msm-thermal {
+		polling-delay = <1000>;
+
+		thermal-sensors = <&skin_temp>;
+
+		trips {
+			skin_fan0: fan0 {
+				temperature = <35000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin_fan1: fan1 {
+				temperature = <35000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin_fan2: fan2 {
+				temperature = <39000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin_fan3: fan3 {
+				temperature = <42000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin_fan4: fan4 {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "active";
+			};
+
+			skin-critical {
+				temperature = <95000>;
+				hysteresis = <0>;
+				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			fan0 {
+				trip = <&skin_fan0>;
+				cooling-device = <&fan 3 3>;
+			};
+
+			fan1 {
+				trip = <&skin_fan1>;
+				cooling-device = <&fan 7 7>;
+			};
+
+			fan2 {
+				trip = <&skin_fan2>;
+				cooling-device = <&fan 12 12>;
+			};
+
+			fan3 {
+				trip = <&skin_fan3>;
+				cooling-device = <&fan 16 16>;
+			};
+
+			fan4 {
+				trip = <&skin_fan4>;
+				cooling-device = <&fan 21 21>;
+			};
+		};
+	};
+
+	xo-thermal {
+		polling-delay = <5000>;
+
+		thermal-sensors = <&xo_temp>;
+
+		trips {
+			xo-critical {
+				temperature = <95000>;
+				hysteresis = <0>;
+				type = "critical";
+			};
+		};
+	};
+};
+
 
 /*
- * Fan and liquid cooling pump follow the prime core and GPU sensors. The fan
- * starts at 40 C and goes up one level every 2 C to full speed at 80 C; each
- * level holds until 2 C below its trip. The pump runs at the vendor's high
- * level from 70 C until the sensors fall below 65 C.
+ * The liquid cooling pump follows the prime core and GPU sensors: it runs at
+ * the vendor's high level from 70 C until the sensors fall below 65 C. The
+ * fan follows the case (skin-msm-thermal, above).
  */
-#define FAN_TRIP(zone, n, temp)						\
-	zone##_fan##n: fan##n {						\
-		temperature = <temp>;					\
-		hysteresis = <2000>;					\
-		type = "active";					\
-	};
-
-#define FAN_MAP(zone, n)						\
-	map##n {							\
-		trip = <&zone##_fan##n>;				\
-		cooling-device = <&fan n n>;				\
-	};
-
-#define FAN_TRIPS(zone)							\
-	FAN_TRIP(zone, 1, 40000)					\
-	FAN_TRIP(zone, 2, 42000)					\
-	FAN_TRIP(zone, 3, 44000)					\
-	FAN_TRIP(zone, 4, 46000)					\
-	FAN_TRIP(zone, 5, 48000)					\
-	FAN_TRIP(zone, 6, 50000)					\
-	FAN_TRIP(zone, 7, 52000)					\
-	FAN_TRIP(zone, 8, 54000)					\
-	FAN_TRIP(zone, 9, 56000)					\
-	FAN_TRIP(zone, 10, 58000)					\
-	FAN_TRIP(zone, 11, 60000)					\
-	FAN_TRIP(zone, 12, 62000)					\
-	FAN_TRIP(zone, 13, 64000)					\
-	FAN_TRIP(zone, 14, 66000)					\
-	FAN_TRIP(zone, 15, 68000)					\
-	FAN_TRIP(zone, 16, 70000)					\
-	FAN_TRIP(zone, 17, 72000)					\
-	FAN_TRIP(zone, 18, 74000)					\
-	FAN_TRIP(zone, 19, 76000)					\
-	FAN_TRIP(zone, 20, 78000)					\
-	FAN_TRIP(zone, 21, 80000)
-
-#define FAN_MAPS(zone)							\
-	FAN_MAP(zone, 1)						\
-	FAN_MAP(zone, 2)						\
-	FAN_MAP(zone, 3)						\
-	FAN_MAP(zone, 4)						\
-	FAN_MAP(zone, 5)						\
-	FAN_MAP(zone, 6)						\
-	FAN_MAP(zone, 7)						\
-	FAN_MAP(zone, 8)						\
-	FAN_MAP(zone, 9)						\
-	FAN_MAP(zone, 10)						\
-	FAN_MAP(zone, 11)						\
-	FAN_MAP(zone, 12)						\
-	FAN_MAP(zone, 13)						\
-	FAN_MAP(zone, 14)						\
-	FAN_MAP(zone, 15)						\
-	FAN_MAP(zone, 16)						\
-	FAN_MAP(zone, 17)						\
-	FAN_MAP(zone, 18)						\
-	FAN_MAP(zone, 19)						\
-	FAN_MAP(zone, 20)						\
-	FAN_MAP(zone, 21)
-
 #define PUMP_TRIP(zone)							\
 	zone##_pump: pump {						\
 		temperature = <70000>;					\
@@ -2460,22 +2591,47 @@
 
 &{/thermal-zones/cpu-1-0-0-thermal} {
 	cooling-maps {
-		FAN_MAPS(cpu_1_0_0)
 		PUMP_MAP(cpu_1_0_0)
 	};
 };
 
 &{/thermal-zones/cpu-1-0-0-thermal/trips} {
-	FAN_TRIPS(cpu_1_0_0)
 	PUMP_TRIP(cpu_1_0_0)
 };
 
 &{/thermal-zones/gpuss-0-thermal/cooling-maps} {
-	FAN_MAPS(gpuss_0)
 	PUMP_MAP(gpuss_0)
 };
 
 &{/thermal-zones/gpuss-0-thermal/trips} {
-	FAN_TRIPS(gpuss_0)
 	PUMP_TRIP(gpuss_0)
 };
+
+/*
+ * Fan backstop: full speed when a cluster's LLC passes 90 C. The core
+ * sensors are not used: one busy thread at boost clock takes a core sensor
+ * past 100 C within 3 s while its LLC stays near 78 C, and the cores' own
+ * passive trips at KAANAPALI_CPU_PASSIVE_MC already rein that in. A
+ * sustained all-core load takes the LLC sensors past 90 C.
+ */
+#define FAN_BACKSTOP(label)						\
+	trips {								\
+		label: fan-backstop {					\
+			temperature = <90000>;				\
+			hysteresis = <5000>;				\
+			type = "active";				\
+		};							\
+	};								\
+	cooling-maps {							\
+		fan-backstop {						\
+			trip = <&label>;				\
+			cooling-device = <&fan 21 21>;			\
+		};							\
+	};
+
+&{/thermal-zones/cpullc-0-0-thermal} { FAN_BACKSTOP(cpullc_0_0_fan_backstop) };
+&{/thermal-zones/cpullc-0-1-thermal} { FAN_BACKSTOP(cpullc_0_1_fan_backstop) };
+&{/thermal-zones/cpullc-1-0-thermal} { FAN_BACKSTOP(cpullc_1_0_fan_backstop) };
+&{/thermal-zones/cpullc-1-1-thermal} { FAN_BACKSTOP(cpullc_1_1_fan_backstop) };
+
+#undef FAN_BACKSTOP

@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/qcom,q6cvp.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Core Voice Processor and Stream (Q6CVP, Q6CVS)
+
+maintainers:
+  - Pol Hernandez <kaulfield@protonmail.com>
+
+description:
+  DSP services of the voice sessions that the multimode voice manager
+  runs, qcom,q6cvp for the device side (audio ports, volume, mute) and
+  qcom,q6cvs for the stream to and from the modem.
+
+allOf:
+  - $ref: /schemas/soc/qcom/qcom,apr-services.yaml#
+
+properties:
+  compatible:
+    enum:
+      - qcom,q6cvp
+      - qcom,q6cvs
+
+required:
+  - compatible
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/soc/qcom,apr.h>
+
+    apr {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        service@b {
+            compatible = "qcom,q6cvp";
+            reg = <APR_SVC_ADSP_CVP>;
+            qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+        };
+    };

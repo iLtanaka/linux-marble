@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
+/* Copyright (c) 2026 */
+
+#ifndef _DT_BINDINGS_CLK_QCOM_LPASS_AUDIO_CC_SM8350_H
+#define _DT_BINDINGS_CLK_QCOM_LPASS_AUDIO_CC_SM8350_H
+
+#define LPASS_AUDIO_SWR_RX_CGCR		0
+#define LPASS_AUDIO_SWR_TX_CGCR		1
+#define LPASS_AUDIO_SWR_WSA_CGCR	2
+
+#endif

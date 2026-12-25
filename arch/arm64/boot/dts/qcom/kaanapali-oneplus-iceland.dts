@@ -60,10 +60,19 @@
 		 */
 		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig hci_uart.pad4_peri_probe=1 hci_uart.pad4_peri_load_fw=1 btqca.pad4_factory_nvm=1 mem_sleep_default=s2idle";
 
+		/*
+		 * The models of the stock dtbo's Pad 4 overlays: India, China
+		 * and the two European ones.
+		 */
 		fdt-handoff {
-			stock-compatible = "qcom,canoe";
-			stock-model = "Qualcomm Technologies, Inc. Canoe MTP,iceland-O IN";
-			stock-bootargs = "oplusboot.prjname=25978";
+			stock-compatible = "qcom,canoe", "qcom,canoep";
+			stock-model = "Qualcomm Technologies, Inc. Canoe MTP,iceland-O IN",
+				      "Qualcomm Technologies, Inc. Canoe MTP,iceland-O",
+				      "Qualcomm Technologies, Inc. Canoe MTP,iceland-O EU",
+				      "Qualcomm Technologies, Inc. Canoe MTP,iceland-O O EU";
+			stock-bootargs = "oplusboot.prjname=25978",
+					 "oplusboot.prjname=25927",
+					 "oplusboot.prjname=25977";
 			keep-initrd;
 		};
 
@@ -104,6 +113,15 @@
 			 */
 			required-opps = <&rpmhpd_opp_turbo>, <&rpmhpd_opp_turbo>;
 		};
+	};
+
+	/* The stock kernel (qcom-reboot-reason) leaves the same values in this cell. */
+	reboot-mode {
+		compatible = "nvmem-reboot-mode";
+		nvmem-cells = <&reboot_reason>;
+		nvmem-cell-names = "reboot-mode";
+		mode-recovery = <0x01>;
+		mode-bootloader = <0x02>;
 	};
 
 	/* Both produced by Master KTZ8869, unfortunately gpio 14 and 15 aren't
@@ -1928,8 +1946,8 @@
 };
 
 &remoteproc_cdsp {
-	firmware-name = "qcom/kaanapali/iceland/cdsp.mbn",
-			"qcom/kaanapali/iceland/cdsp_dtb.mbn";
+	firmware-name = "qcom/kaanapali/oneplus/iceland/cdsp.mdt",
+			"qcom/kaanapali/oneplus/iceland/cdsp_dtb.mdt";
 
 	status = "okay";
 };

@@ -76,6 +76,12 @@ properties:
       - const: msi7
       - const: global
 
+  msi-parent:
+    maxItems: 1
+
+  vdda-supply:
+    description: Analogue supply for the root complex.
+
   resets:
     maxItems: 1
 

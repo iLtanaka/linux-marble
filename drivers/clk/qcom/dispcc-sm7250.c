@@ -8,6 +8,7 @@
 #include <linux/clk-provider.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,sm7250-dispcc.h>
@@ -980,10 +981,25 @@ MODULE_DEVICE_TABLE(of, dispcc_sm7250_match_table);
 static int dispcc_sm7250_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
+	int ret;
+
+	/*
+	 * Runtime PM drops the CX vote of required-opps while the display is
+	 * off; without it the vote, and CX, stay up for good.
+	 */
+	ret = devm_pm_runtime_enable(&pdev->dev);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(&pdev->dev);
+	if (ret)
+		return ret;
 
 	regmap = qcom_cc_map(pdev, &dispcc_sm7250_desc);
-	if (IS_ERR(regmap))
+	if (IS_ERR(regmap)) {
+		pm_runtime_put(&pdev->dev);
 		return PTR_ERR(regmap);
+	}
 
 	clk_lucid_pll_configure(&dispcc_pll0, regmap, &dispcc_pll0_config);
 	/* Enable clock gating for DSI and MDP clocks */
@@ -992,7 +1008,11 @@ static int dispcc_sm7250_probe(struct platform_device *pdev)
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0x605c); /* DISPCC_XO_CLK */
 
-	return qcom_cc_really_probe(&pdev->dev, &dispcc_sm7250_desc, regmap);
+	ret = qcom_cc_really_probe(&pdev->dev, &dispcc_sm7250_desc, regmap);
+
+	pm_runtime_put(&pdev->dev);
+
+	return ret;
 }
 
 static struct platform_driver dispcc_sm7250_driver = {

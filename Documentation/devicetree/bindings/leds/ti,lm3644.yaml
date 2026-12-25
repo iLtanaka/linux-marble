@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/leds/ti,lm3644.yaml#
+$schema: http://devicetree.org/schema/meta-schemas/core.yaml#
+
+title: Texas Instruments LM3644 dual-channel flash LED
+
+maintainers:
+  - coffeecode <kevinreyesart@gmail.com>
+
+description: |
+  The LM3644 and LM3644TT are dual-channel flash LED drivers with an I2C
+  interface and a HWEN enable pin. This binding describes them used as a
+  torch: the chip sits in shutdown while HWEN is low, and flash (strobe)
+  mode is not used.
+
+properties:
+  compatible:
+    const: ti,lm3644
+
+  reg:
+    maxItems: 1
+    description: I2C address of the controller.
+
+  enable-gpios:
+    maxItems: 1
+    description: |
+      HWEN pin. The driver raises it only while the torch is lit, so every
+      switch-on starts from the chip's register reset values.
+
+  led:
+    type: object
+    $ref: common.yaml#
+    description: The torch LED formed by one or both channels.
+
+    properties:
+      function:
+        const: torch
+
+      led-sources:
+        $ref: /schemas/types.yaml#/definitions/uint32-array
+        minItems: 1
+        maxItems: 2
+        description: |
+          The channels that form the LED, numbered 1 (LED1) and 2 (LED2).
+
+      led-max-microamp: true
+
+    required:
+      - led-sources
+      - led-max-microamp
+
+required:
+  - compatible
+  - reg
+  - enable-gpios
+  - led
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        led-controller@63 {
+            compatible = "ti,lm3644";
+            reg = <0x63>;
+            enable-gpios = <&gpp8 2 0>;
+
+            led {
+                function = "torch";
+                color = <0>;
+                led-sources = <1 2>;
+                led-max-microamp = <50000>;
+            };
+        };
+    };

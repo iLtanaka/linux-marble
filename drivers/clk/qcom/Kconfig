@@ -1452,6 +1452,17 @@ config SM_CAMCC_8150
 	  Say Y if you want to support camera devices and functionality such as
 	  capturing pictures.
 
+config SM_CAMCC_7250
+	tristate "SM7250 Camera Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_7250
+	default m if ARCH_QCOM
+	help
+	  Support for the camera clock controller on SM7250 devices.
+	  It provides the clocks for the camera subsystem, the CSI PHYs
+	  and the camera control interface. Say Y here to support camera
+	  devices and camera functionality.
+
 config SM_CAMCC_8250
 	tristate "SM8250 Camera Clock Controller"
 	depends on ARM64 || COMPILE_TEST
@@ -1460,6 +1471,17 @@ config SM_CAMCC_8250
 	help
 	  Support for the camera clock controller on SM8250 devices.
 	  Say Y if you want to support camera devices and camera functionality.
+
+config SM_CAMCC_8350
+	tristate "SM8350 Camera Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_8350
+	default m if ARCH_QCOM
+	help
+	  Support for the camera clock controller on Qualcomm SM8350 devices.
+	  This driver provides the clocks, resets, and GDSCs required by the
+	  camera subsystem, CCI buses, and image sensors.
+	  Say Y or M if you want to support camera devices on SM8350.
 
 config SM_CAMCC_8450
 	tristate "SM8450 Camera Clock Controller"
@@ -1661,6 +1683,15 @@ config SM_GCC_6125
 	  Say Y if you want to use peripheral devices such as UART,
 	  SPI, I2C, USB, SD/UFS, PCIe etc.
 
+config SM_GCC_6225
+	tristate "SM6225 Global Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select QCOM_GDSC
+	help
+	  Support for the global clock controller on SM6225 devices.
+	  Say Y if you want to use peripheral devices such as UART, SPI,
+	  I2C, USB, UFS, SDCC, etc.
+
 config SM_GCC_6350
 	tristate "SM6350 Global Clock Controller"
 	depends on ARM64 || COMPILE_TEST
@@ -1819,6 +1850,15 @@ config SM_GPUCC_6375
 	default m if ARCH_QCOM
 	help
 	  Support for the graphics clock controller on SM6375 devices.
+	  Say Y if you want to support graphics controller devices and
+	  functionality such as 3D graphics.
+
+config SM_GPUCC_6225
+	tristate "SM6225 Graphics Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select SM_GCC_6225
+	help
+	  Support for the graphics clock controller on SM6225 devices.
 	  Say Y if you want to support graphics controller devices and
 	  functionality such as 3D graphics.
 

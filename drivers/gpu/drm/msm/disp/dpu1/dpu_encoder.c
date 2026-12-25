@@ -292,6 +292,20 @@ bool dpu_encoder_is_widebus_enabled(const struct drm_encoder *drm_enc)
 	return false;
 }
 
+u64 dpu_encoder_get_cmd_clk_rate(const struct drm_encoder *drm_enc,
+				 const struct drm_display_mode *mode)
+{
+	const struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	struct msm_drm_private *priv = drm_enc->dev->dev_private;
+	const struct msm_display_info *disp_info = &dpu_enc->disp_info;
+	int index = disp_info->h_tile_instance[0];
+
+	if (disp_info->intf_type != INTF_DSI)
+		return 0;
+
+	return msm_dsi_cmd_pixel_rate(priv->kms->dsi[index], mode);
+}
+
 /**
  * dpu_encoder_get_link_bpp - bits that the link carries per pixel clock
  * @drm_enc:    Pointer to previously created drm encoder structure
@@ -711,11 +725,11 @@ void dpu_encoder_update_topology(struct drm_encoder *drm_enc,
 	dsc = dpu_encoder_get_dsc_config(drm_enc);
 
 	/*
-	 * Set DSC number as 1 to mark the enabled status, will be adjusted
-	 * in dpu_crtc_get_topology()
+	 * Pass the panel's slice count as the upper bound on DSC engines;
+	 * dpu_crtc_get_topology() selects the final 1:1:1 or 2:2:1 layout.
 	 */
 	if (dsc)
-		topology->num_dsc = 1;
+		topology->num_dsc = max_t(u32, dsc->slice_count, 1);
 
 	connector = drm_atomic_get_new_connector_for_encoder(state, drm_enc);
 	if (!connector)
@@ -2325,6 +2339,10 @@ void dpu_encoder_start_frame_done_timer(struct drm_encoder *drm_enc)
 	    dpu_enc->cur_master->avr_min_vfreq)
 		vrefresh = min(vrefresh, dpu_enc->cur_master->avr_min_vfreq);
 	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 / vrefresh;
+	/* A command mode frame may wait TE_WAIT_MS for a slow TE first. */
+	if (dpu_enc->cur_master &&
+	    dpu_enc->cur_master->intf_mode == INTF_MODE_CMD)
+		timeout_ms = max(timeout_ms, (unsigned long)KICKOFF_TIMEOUT_MS);
 
 	atomic_set(&dpu_enc->frame_done_timeout_ms, timeout_ms);
 	mod_timer(&dpu_enc->frame_done_timer,

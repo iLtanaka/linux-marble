@@ -332,7 +332,7 @@ static int ath12k_wifi7_dp_rx_h_mpdu(struct ath12k_pdev_dp *dp_pdev,
 	enum hal_encrypt_type enctype;
 	bool is_decrypted = false;
 	struct ieee80211_hdr *hdr;
-	struct ath12k_dp_peer *peer;
+	struct ath12k_dp_peer *peer = NULL;
 	struct ieee80211_rx_status *rx_status = rx_info->rx_status;
 	u32 err_bitmap = rx_info->err_bitmap;
 
@@ -343,10 +343,19 @@ static int ath12k_wifi7_dp_rx_h_mpdu(struct ath12k_pdev_dp *dp_pdev,
 	rxcb = ATH12K_SKB_RXCB(msdu);
 	rxcb->is_mcbc = rx_info->is_mcbc;
 
-	if (rxcb->is_mcbc)
-		rxcb->peer_id = rx_info->peer_id;
+	/*
+	 * While the station sleeps, WCN7850 leaves the peer ID in the MPDU
+	 * start TLV at 0 for most group frames. The REO descriptor, whose ID
+	 * is in rxcb already, still names the peer.
+	 */
+	if (rxcb->is_mcbc) {
+		peer = ath12k_dp_peer_find_by_peerid(dp_pdev, rx_info->peer_id);
+		if (peer)
+			rxcb->peer_id = rx_info->peer_id;
+	}
 
-	peer = ath12k_dp_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
+	if (!peer)
+		peer = ath12k_dp_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
 	if (peer) {
 		/*
 		 * Drop the 3-address multicast packet from 4-address

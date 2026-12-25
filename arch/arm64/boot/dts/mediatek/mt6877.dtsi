@@ -1492,6 +1492,20 @@
 			status = "disabled";
 		};
 
+		i2c11: i2c@11281000 {
+			compatible = "mediatek,mt6877-i2c",
+				     "mediatek,mt8188-i2c";
+			reg = <0 0x11281000 0 0x1000>,
+			      <0 0x10220d80 0 0x80>;
+			interrupts = <GIC_SPI 155 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap_c CLK_IMPC_I2C11>, <&clk_i2c>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		imp_iic_wrap_c: clock-controller@11282000 {
 			compatible = "mediatek,mt6877-imp-iic-wrap-c", "syscon";
 			reg = <0 0x11282000 0 0x1000>;
@@ -1529,6 +1543,26 @@
 			status = "disabled";
 		};
 
+		i2c3: i2c@11cb0000 {
+			compatible = "mediatek,mt6877-i2c",
+				     "mediatek,mt8188-i2c";
+			reg = <0 0x11cb0000 0 0x1000>,
+			      <0 0x10220580 0 0x80>;
+			interrupts = <GIC_SPI 147 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap_e CLK_IMPE_I2C3>, <&clk_i2c>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		imp_iic_wrap_e: clock-controller@11cb1000 {
+			compatible = "mediatek,mt6877-imp-iic-wrap-e", "syscon";
+			reg = <0 0x11cb1000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
 		i2c5: i2c@11d00000 {
 			compatible = "mediatek,mt6877-i2c",
 				     "mediatek,mt8188-i2c";
@@ -1564,6 +1598,20 @@
 			      <0 0x10220a00 0 0x80>;
 			interrupts = <GIC_SPI 152 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&imp_iic_wrap_s CLK_IMPS_I2C8>, <&clk_i2c>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c9: i2c@11d03000 {
+			compatible = "mediatek,mt6877-i2c",
+				     "mediatek,mt8188-i2c";
+			reg = <0 0x11d03000 0 0x1000>,
+			      <0 0x10220b80 0 0x180>;
+			interrupts = <GIC_SPI 153 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap_s CLK_IMPS_I2C9>, <&clk_i2c>;
 			clock-names = "main", "dma";
 			clock-div = <1>;
 			#address-cells = <1>;
@@ -1736,6 +1784,7 @@
 			#size-cells = <1>;
 			clocks = <&clk26m>;
 			power-domains = <&spm MT6877_POWER_DOMAIN_CONN>;
+			mediatek,spm = <&scpsys>;
 			pinctrl-names = "default", "sleep", "adie-strap";
 			pinctrl-0 = <&conn_pins>;
 			pinctrl-1 = <&conn_sleep_pins>;

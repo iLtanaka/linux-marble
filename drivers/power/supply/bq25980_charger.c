@@ -2,18 +2,23 @@
 // BQ25980 Battery Charger Driver
 // Copyright (C) 2020 Texas Instruments Incorporated - http://www.ti.com/
 
+#include <linux/cleanup.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/regulator/driver.h>
 #include <linux/types.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/moduleparam.h>
+#include <linux/pm.h>
+#include <linux/property.h>
 #include <linux/slab.h>
 
 #include "bq25980_charger.h"
@@ -101,6 +106,11 @@ struct bq25980_device {
 	const struct bq25980_chip_info *chip_info;
 	struct bq25980_state state;
 	int watchdog_timer;
+	u32 vac_ovp_uv;
+	u8 vac_ovp_reg;
+	bool has_vac_ovp;
+	bool passive_mode;
+	bool is_cpchipx;
 };
 
 static const struct reg_default bq25980_reg_defs[] = {
@@ -270,6 +280,63 @@ static const struct reg_default bq25960_reg_defs[] = {
 
 static int bq25980_watchdog_time[BQ25980_NUM_WD_VAL] = {5000, 10000, 50000,
 							300000};
+
+static const u32 bq25980_vac_ovp_table[] = {
+	6500000, 10500000, 12000000, 14000000,
+	16000000, 18000000, 22000000, 24000000,
+};
+
+static int bq25980_vac_ovp_to_reg(u32 uv, u8 *reg_val)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(bq25980_vac_ovp_table); i++) {
+		if (bq25980_vac_ovp_table[i] == uv) {
+			*reg_val = (i << BQ25980_VAC1_OVP_SHIFT) |
+				   (i << BQ25980_VAC2_OVP_SHIFT);
+			return 0;
+		}
+	}
+
+	return -EINVAL;
+}
+
+static int bq25980_set_watchdog(struct bq25980_device *bq)
+{
+	int wd_max_val = BQ25980_NUM_WD_VAL - 1;
+	unsigned int wd_reg_val = 0;
+	int i;
+
+	if (!bq->watchdog_timer) {
+		wd_reg_val = BQ25980_WATCHDOG_DIS;
+	} else {
+		if (bq->watchdog_timer >= bq25980_watchdog_time[wd_max_val]) {
+			wd_reg_val = wd_max_val;
+		} else {
+			for (i = 0; i < wd_max_val; i++) {
+				if (bq->watchdog_timer >= bq25980_watchdog_time[i] &&
+				    bq->watchdog_timer < bq25980_watchdog_time[i + 1]) {
+					wd_reg_val = i;
+					break;
+				}
+			}
+		}
+		wd_reg_val <<= BQ25980_WATCHDOG_SHIFT;
+	}
+
+	return regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_3,
+				  BQ25980_WATCHDOG_MASK | BQ25980_WATCHDOG_DIS,
+				  wd_reg_val);
+}
+
+static int bq25980_apply_vac_ovp(struct bq25980_device *bq)
+{
+	if (!bq->has_vac_ovp)
+		return 0;
+
+	return regmap_update_bits(bq->regmap, BQ25980_VAC_CONTROL,
+				  BQ25980_VAC_OVP_MASK, bq->vac_ovp_reg);
+}
 
 static int bq25980_get_input_curr_lim(struct bq25980_device *bq)
 {
@@ -957,6 +1024,13 @@ static const struct regmap_config bq25960_regmap_config = {
 	.volatile_reg = bq25980_is_volatile_reg,
 };
 
+static const struct regmap_config bq25980_passive_regmap_config = {
+	.reg_bits = 8,
+	.val_bits = 8,
+	.max_register = 0x43,
+	.cache_type = REGCACHE_NONE,
+};
+
 static const struct bq25980_chip_info bq25980_chip_info_tbl[] = {
 	[BQ25980] = {
 		.model_id = BQ25980,
@@ -1076,32 +1150,79 @@ static int bq25980_power_supply_init(struct bq25980_device *bq,
 	return 0;
 }
 
+static int bq25980_passive_init(struct bq25980_device *bq)
+{
+	u8 flags[5];
+	int ret;
+
+	ret = bq25980_set_watchdog(bq);
+	if (ret)
+		return ret;
+
+	ret = bq25980_apply_vac_ovp(bq);
+	if (ret)
+		return ret;
+
+	/* Clear latched interrupt flags. */
+	regmap_bulk_read(bq->regmap, BQ25980_FLAG1, flags, sizeof(flags));
+	return 0;
+}
+
+static void bq25980_passive_check_and_restore(struct bq25980_device *bq)
+{
+	unsigned int vac_ctrl, internal;
+	bool need_restore = false;
+	u8 flags[5];
+	int ret;
+
+	mutex_lock(&bq->lock);
+
+	regmap_bulk_read(bq->regmap, BQ25980_FLAG1, flags, sizeof(flags));
+
+	if (bq->is_cpchipx) {
+		ret = regmap_read(bq->regmap, BQ25980_CPCHIPX_INTERNAL_1,
+				  &internal);
+		if (!ret && (internal & BQ25980_CPCHIPX_POR_FLAG))
+			need_restore = true;
+	}
+
+	ret = regmap_read(bq->regmap, BQ25980_VAC_CONTROL, &vac_ctrl);
+	if (!ret && (vac_ctrl & BQ25980_VAC_OVP_MASK) != bq->vac_ovp_reg)
+		need_restore = true;
+
+	if (need_restore) {
+		ret = bq25980_passive_init(bq);
+		if (ret)
+			dev_err(bq->dev, "failed to restore VBUS OVP: %d\n",
+				ret);
+		else
+			dev_info(bq->dev, "restored VBUS OVP to %u uV\n",
+				 bq->vac_ovp_uv);
+	}
+
+	mutex_unlock(&bq->lock);
+}
+
+static irqreturn_t bq25980_passive_irq_handler_thread(int irq, void *private)
+{
+	struct bq25980_device *bq = private;
+
+	bq25980_passive_check_and_restore(bq);
+	return IRQ_HANDLED;
+}
+
 static int bq25980_hw_init(struct bq25980_device *bq)
 {
 	struct power_supply_battery_info *bat_info;
-	int wd_reg_val = BQ25980_WATCHDOG_DIS;
-	int wd_max_val = BQ25980_NUM_WD_VAL - 1;
 	int ret = 0;
 	int curr_val;
 	int volt_val;
-	int i;
 
-	if (bq->watchdog_timer) {
-		if (bq->watchdog_timer >= bq25980_watchdog_time[wd_max_val])
-			wd_reg_val = wd_max_val;
-		else {
-			for (i = 0; i < wd_max_val; i++) {
-				if (bq->watchdog_timer > bq25980_watchdog_time[i] &&
-				    bq->watchdog_timer < bq25980_watchdog_time[i + 1]) {
-					wd_reg_val = i;
-					break;
-				}
-			}
-		}
-	}
+	ret = bq25980_set_watchdog(bq);
+	if (ret)
+		return ret;
 
-	ret = regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_3,
-				 BQ25980_WATCHDOG_MASK, wd_reg_val);
+	ret = bq25980_apply_vac_ovp(bq);
 	if (ret)
 		return ret;
 
@@ -1151,6 +1272,23 @@ static int bq25980_parse_dt(struct bq25980_device *bq)
 	if (bq->watchdog_timer > BQ25980_WATCHDOG_MAX ||
 	    bq->watchdog_timer < BQ25980_WATCHDOG_MIN)
 		return -EINVAL;
+
+	ret = device_property_read_u32(bq->dev, "ti,vac-ovp-microvolt",
+				       &bq->vac_ovp_uv);
+	if (!ret) {
+		ret = bq25980_vac_ovp_to_reg(bq->vac_ovp_uv, &bq->vac_ovp_reg);
+		if (ret) {
+			dev_err(bq->dev, "Unsupported VAC OVP %u uV\n",
+				bq->vac_ovp_uv);
+			return ret;
+		}
+		bq->has_vac_ovp = true;
+	}
+
+	bq->passive_mode = !device_property_present(bq->dev,
+						    "monitored-battery");
+	if (bq->passive_mode)
+		return bq->has_vac_ovp ? 0 : -EINVAL;
 
 	ret = device_property_read_u32(bq->dev,
 				       "ti,sc-ovp-limit-microvolt",
@@ -1206,11 +1344,93 @@ static int bq25980_parse_dt(struct bq25980_device *bq)
 	return 0;
 }
 
+#define BQ25980_BUS_PD_EN		BIT(7)
+#define BQ25980_VAC1_PD_EN		BIT(1)
+#define BQ25980_OTG_EN			BIT(5)
+#define BQ25980_DIS_ACDRV_BOTH		BIT(2)
+#define BQ25980_ACDRV1_STAT		BIT(1)
+
+static int bq25980_otg_enable(struct regulator_dev *rdev)
+{
+	struct bq25980_device *bq = rdev_get_drvdata(rdev);
+	int ret;
+
+	guard(mutex)(&bq->lock);
+
+	regmap_update_bits(bq->regmap, BQ25980_BUSOVP, BQ25980_BUS_PD_EN, 0);
+	regmap_update_bits(bq->regmap, BQ25980_VAC_CONTROL, BQ25980_VAC1_PD_EN, 0);
+
+	ret = regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				 BQ25980_OTG_EN, BQ25980_OTG_EN);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				 BQ25980_DIS_ACDRV_BOTH, 0);
+	if (ret)
+		return ret;
+
+	return regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				  BQ25980_ACDRV1_STAT, BQ25980_ACDRV1_STAT);
+}
+
+static int bq25980_otg_disable(struct regulator_dev *rdev)
+{
+	struct bq25980_device *bq = rdev_get_drvdata(rdev);
+	int ret;
+
+	guard(mutex)(&bq->lock);
+
+	regmap_update_bits(bq->regmap, BQ25980_BUSOVP,
+			   BQ25980_BUS_PD_EN, BQ25980_BUS_PD_EN);
+	regmap_update_bits(bq->regmap, BQ25980_VAC_CONTROL,
+			   BQ25980_VAC1_PD_EN, BQ25980_VAC1_PD_EN);
+
+	ret = regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				 BQ25980_ACDRV1_STAT, 0);
+	if (ret)
+		return ret;
+
+	return regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+				  BQ25980_OTG_EN, 0);
+}
+
+static int bq25980_otg_is_enabled(struct regulator_dev *rdev)
+{
+	struct bq25980_device *bq = rdev_get_drvdata(rdev);
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(bq->regmap, BQ25980_CHRGR_CTRL_2, &val);
+	if (ret)
+		return ret;
+
+	return (val & (BQ25980_OTG_EN | BQ25980_ACDRV1_STAT)) ==
+	       (BQ25980_OTG_EN | BQ25980_ACDRV1_STAT);
+}
+
+static const struct regulator_ops bq25980_otg_ops = {
+	.enable = bq25980_otg_enable,
+	.disable = bq25980_otg_disable,
+	.is_enabled = bq25980_otg_is_enabled,
+};
+
+static const struct regulator_desc bq25980_otg_rdesc = {
+	.name = "bq25980-otg-vbus",
+	.of_match = "otg-vbus",
+	.ops = &bq25980_otg_ops,
+	.owner = THIS_MODULE,
+	.type = REGULATOR_VOLTAGE,
+	.fixed_uV = 5000000,
+	.n_voltages = 1,
+};
+
 static int bq25980_probe(struct i2c_client *client)
 {
 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
 	struct device *dev = &client->dev;
 	struct bq25980_device *bq;
+	unsigned int dev_info;
 	int ret;
 
 	bq = devm_kzalloc(dev, sizeof(*bq), GFP_KERNEL);
@@ -1225,19 +1445,71 @@ static int bq25980_probe(struct i2c_client *client)
 	strscpy(bq->model_name, id->name, sizeof(bq->model_name));
 	bq->chip_info = &bq25980_chip_info_tbl[id->driver_data];
 
-	bq->regmap = devm_regmap_init_i2c(client,
-					  bq->chip_info->regmap_config);
-	if (IS_ERR(bq->regmap)) {
-		dev_err(dev, "Failed to allocate register map\n");
-		return PTR_ERR(bq->regmap);
-	}
-
 	i2c_set_clientdata(client, bq);
 
 	ret = bq25980_parse_dt(bq);
 	if (ret) {
 		dev_err(dev, "Failed to read device tree properties%d\n", ret);
 		return ret;
+	}
+
+	bq->regmap = devm_regmap_init_i2c(client,
+					  bq->passive_mode ?
+					  &bq25980_passive_regmap_config :
+					  bq->chip_info->regmap_config);
+	if (IS_ERR(bq->regmap)) {
+		dev_err(dev, "Failed to allocate register map\n");
+		return PTR_ERR(bq->regmap);
+	}
+
+	if (bq->passive_mode) {
+		ret = regmap_read(bq->regmap, BQ25980_DEVICE_INFO, &dev_info);
+		if (ret)
+			return -ENODEV;
+
+		bq->is_cpchipx = (dev_info == BQ25980_CPCHIPX_DEV_ID);
+
+		ret = bq25980_passive_init(bq);
+		if (ret) {
+			dev_err(dev, "Failed to configure VBUS OVP: %d\n", ret);
+			return ret;
+		}
+
+		if (client->irq) {
+			ret = devm_request_threaded_irq(dev, client->irq, NULL,
+							bq25980_passive_irq_handler_thread,
+							IRQF_TRIGGER_FALLING |
+							IRQF_ONESHOT,
+							dev_name(dev), bq);
+			if (ret)
+				return ret;
+		}
+
+		{
+			struct device_node *otg_np =
+				of_get_child_by_name(dev->of_node, "otg-vbus");
+
+			if (otg_np) {
+				struct regulator_config rcfg = {
+					.dev = dev,
+					.regmap = bq->regmap,
+					.driver_data = bq,
+				};
+				struct regulator_dev *rdev;
+
+				of_node_put(otg_np);
+				rdev = devm_regulator_register(dev,
+							       &bq25980_otg_rdesc,
+							       &rcfg);
+				if (IS_ERR(rdev))
+					return dev_err_probe(dev, PTR_ERR(rdev),
+							     "failed to register otg-vbus\n");
+			}
+		}
+
+		dev_info(dev, "configured VBUS OVP at %u uV (id 0x%02x)\n",
+			 bq->vac_ovp_uv, dev_info);
+		return 0;
 	}
 
 	ret = bq25980_power_supply_init(bq, dev);
@@ -1265,6 +1537,18 @@ static int bq25980_probe(struct i2c_client *client)
 	return 0;
 }
 
+static int bq25980_resume(struct device *dev)
+{
+	struct bq25980_device *bq = dev_get_drvdata(dev);
+
+	if (bq->passive_mode)
+		bq25980_passive_check_and_restore(bq);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(bq25980_pm_ops, NULL, bq25980_resume);
+
 static const struct i2c_device_id bq25980_i2c_ids[] = {
 	{ .name = "bq25980", .driver_data = BQ25980 },
 	{ .name = "bq25975", .driver_data = BQ25975 },
@@ -1285,6 +1569,7 @@ static struct i2c_driver bq25980_driver = {
 	.driver = {
 		.name = "bq25980-charger",
 		.of_match_table = bq25980_of_match,
+		.pm = pm_sleep_ptr(&bq25980_pm_ops),
 	},
 	.probe = bq25980_probe,
 	.id_table = bq25980_i2c_ids,

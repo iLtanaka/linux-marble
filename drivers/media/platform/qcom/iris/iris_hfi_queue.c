@@ -158,7 +158,7 @@ int iris_hfi_queue_msg_read(struct iris_core *core, void *pkt)
 	int ret = 0;
 
 	mutex_lock(&core->lock);
-	if (core->state != IRIS_CORE_INIT) {
+	if (core->state != IRIS_CORE_INIT || !core->powered) {
 		ret = -EINVAL;
 		goto unlock;
 	}
@@ -180,7 +180,7 @@ int iris_hfi_queue_dbg_read(struct iris_core *core, void *pkt)
 	int ret = 0;
 
 	mutex_lock(&core->lock);
-	if (core->state != IRIS_CORE_INIT) {
+	if (core->state != IRIS_CORE_INIT || !core->powered) {
 		ret = -EINVAL;
 		goto unlock;
 	}

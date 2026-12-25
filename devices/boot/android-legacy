@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Pack an Android v1 boot image with a gzip kernel and appended vendor DTBs.
+"""Pack an Android v0 or v1 boot image with a gzip kernel and appended vendor DTBs.
 
 Usage: android-legacy TEMPLATE IMAGE RAMDISK OUTPUT [EVIDENCE]
 Preserve the template header, addresses, vendor DTBs and unsigned AVB properties.
@@ -51,11 +51,13 @@ def main():
     assert not output.exists(), "refusing to replace an existing image"
     stock = template.read_bytes()
     assert stock[:8] == b"ANDROID!", "not an Android boot image"
-    assert struct.unpack_from("<I", stock, 40)[0] == 1, "requires header v1"
+    version = struct.unpack_from("<I", stock, 40)[0]
+    assert version in (0, 1), "requires header v0 or v1"
     page = struct.unpack_from("<I", stock, 36)[0]
     assert page == 4096, "requires 4096-byte pages"
     assert struct.unpack_from("<I", stock, 24)[0] == 0, "second payload unsupported"
-    assert struct.unpack_from("<I", stock, 1632)[0] == 0, "recovery DTBO unsupported"
+    if version == 1:
+        assert struct.unpack_from("<I", stock, 1632)[0] == 0, "recovery DTBO unsupported"
     old_size = struct.unpack_from("<I", stock, 8)[0]
     tail, count = appended_dtbs(stock[page:page + old_size])
     image = source.read_bytes()
@@ -102,7 +104,7 @@ def main():
     record = dict(bytes=len(generated), sha256=sha(generated),
                   template_sha256=sha(stock), image_sha256=sha(image),
                   ramdisk_sha256=sha(initrd), vendor_dtbs=count,
-                  vendor_dtbs_sha256=sha(tail), header_version=1, page_size=page)
+                  vendor_dtbs_sha256=sha(tail), header_version=version, page_size=page)
     if evidence:
         evidence.mkdir(parents=True, exist_ok=True)
         (evidence / "boot-verification.txt").write_bytes(verified)

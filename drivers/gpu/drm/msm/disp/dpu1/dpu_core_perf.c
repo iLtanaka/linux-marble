@@ -87,14 +87,33 @@ static u64 _dpu_core_perf_calc_bw(const struct dpu_perf_cfg *perf_cfg,
 static u64 _dpu_core_perf_calc_clk(const struct dpu_perf_cfg *perf_cfg,
 		struct drm_crtc *crtc, struct drm_crtc_state *state)
 {
+	struct dpu_crtc_state *dpu_cstate = to_dpu_crtc_state(state);
+	struct drm_encoder *drm_enc;
 	struct drm_plane *plane;
 	struct dpu_plane_state *pstate;
 	struct drm_display_mode *mode;
+	u32 num_mixers = max_t(u32, dpu_cstate->num_mixers, 1);
 	u64 mode_clk;
 
 	mode = &state->adjusted_mode;
 
 	mode_clk = (u64)mode->vtotal * mode->hdisplay * drm_mode_vrefresh(mode);
+
+	/*
+	 * Command mode bursts compressed lines into the DSI CMD MDP FIFO at the
+	 * link rate rather than pacing them across the frame period. Keep the
+	 * MDP clock above the per-mixer burst drain rate so the FIFO does not
+	 * underflow (notably on 1:1:1 single-DSC panels).
+	 */
+	drm_for_each_encoder_mask(drm_enc, crtc->dev, state->encoder_mask) {
+		u64 cmd_clk;
+
+		if (dpu_encoder_get_intf_mode(drm_enc) != INTF_MODE_CMD)
+			continue;
+
+		cmd_clk = dpu_encoder_get_cmd_clk_rate(drm_enc, mode);
+		mode_clk = max(mode_clk, div_u64(cmd_clk, num_mixers));
+	}
 
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
 		pstate = to_dpu_plane_state(plane->state);

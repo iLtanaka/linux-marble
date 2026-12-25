@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Samsung Shannon modem (s5123) control: power, reset and the first boot
- * stage, which goes over SPI.
+ * Samsung Shannon modem control: power, reset and the first boot stage.
  *
  * The modem is a separate chip with its own PMIC. The application
  * processor powers it and takes it out of reset with GPIOs, then sends its
- * boot loader (the BOOT section of the modem image) over SPI. The boot
+ * boot loader (the BOOT section of the modem image) over SPI on S5123. The boot
  * loader brings up the modem's PCIe endpoint and raises CP2AP_WAKEUP; the
- * rest of the image goes over PCIe.
+ * rest of the image goes over PCIe. On S5300 the ROM itself trains the
+ * link and reads the loader from host memory before the second training.
  *
  * While the modem is online, the link is powered off whenever the CP leaves
  * it idle (see "Link power" below).
@@ -34,6 +34,7 @@
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/pci.h>
+#include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/slab.h>
@@ -63,7 +64,12 @@ struct shannon_toc_entry {
 #define SHANNON_WAKEUP_TIMEOUT_MS 4000
 
 struct shannon_ctrl {
+	struct device *dev;
 	struct spi_device *spi;
+	void __iomem *rom;
+	phys_addr_t ipc_phys;
+	struct gpio_desc *pmic_reset;
+	struct gpio_desc *warm_reset;
 	struct devlink *devlink;
 	/* the modem's PCI node, under its Root Port */
 	struct device_node *pci_np;
@@ -158,7 +164,7 @@ static void shannon_link_power_off(struct shannon_ctrl *sc)
 	int ret;
 
 	if (shannon_pci_link_release(modem)) {
-		dev_dbg(&sc->spi->dev, "TX pending, the link stays on\n");
+		dev_dbg(sc->dev, "TX pending, the link stays on\n");
 		mod_delayed_work(system_percpu_wq, &sc->idle_work,
 				 msecs_to_jiffies(SHANNON_BUSY_RETRY_MS));
 		return;
@@ -186,7 +192,7 @@ static void shannon_link_power_off(struct shannon_ctrl *sc)
 	if (ret)
 		pci_warn(sc->rp, "link power off: %d\n", ret);
 	sc->link_off = true;
-	dev_dbg(&sc->spi->dev, "link off\n");
+	dev_dbg(sc->dev, "link off\n");
 }
 
 /* link_lock held */
@@ -211,7 +217,7 @@ static int shannon_link_power_on(struct shannon_ctrl *sc)
 	if (!ret && !pci_device_is_present(modem))
 		ret = -ENODEV;
 	if (ret) {
-		dev_err(&sc->spi->dev,
+		dev_err(sc->dev,
 			"link power on: %d (CP2AP_WAKEUP %d, PHONE_ACTIVE %d, PS_HOLD %d)\n",
 			ret, gpiod_get_value_cansleep(sc->cp_wakeup),
 			gpiod_get_value_cansleep(sc->cp_active),
@@ -232,7 +238,7 @@ static int shannon_link_power_on(struct shannon_ctrl *sc)
 	shannon_link_retrain(sc);
 	sc->link_off = false;
 	shannon_pci_link_restored(modem);
-	dev_dbg(&sc->spi->dev, "link on\n");
+	dev_dbg(sc->dev, "link on\n");
 
 	/* an AP wake the CP did not answer leaves no edge to wait for */
 	if (!gpiod_get_value_cansleep(sc->cp_wakeup))
@@ -268,7 +274,7 @@ static void shannon_wake_work(struct work_struct *work)
 				SHANNON_WAKE_ANSWER_MS * USEC_PER_MSEC, false,
 				sc->cp_wakeup);
 	if (ret)
-		dev_warn(&sc->spi->dev, "no CP2AP_WAKEUP after AP2CP_WAKEUP\n");
+		dev_warn(sc->dev, "no CP2AP_WAKEUP after AP2CP_WAKEUP\n");
 	shannon_link_power_on(sc);
 }
 
@@ -389,6 +395,12 @@ static void shannon_power_off(struct shannon_ctrl *sc)
 	}
 	gpiod_set_value_cansleep(sc->ap_wakeup, 0);
 	gpiod_set_value_cansleep(sc->reset, 1);
+	if (sc->rom) {
+		gpiod_set_value_cansleep(sc->warm_reset, 1);
+		gpiod_set_value_cansleep(sc->power, 0);
+		msleep(30);
+		gpiod_set_value_cansleep(sc->pmic_reset, 1);
+	}
 	msleep(50);
 	gpiod_set_value_cansleep(sc->power, 0);
 	sc->powered = false;
@@ -400,6 +412,17 @@ static void shannon_power_on(struct shannon_ctrl *sc)
 	gpiod_set_value_cansleep(sc->dump, 0);
 
 	shannon_power_off(sc);
+	if (sc->rom) {
+		gpiod_set_value_cansleep(sc->pmic_reset, 0);
+		usleep_range(10000, 11000);
+		gpiod_set_value_cansleep(sc->power, 1);
+		usleep_range(10000, 11000);
+		gpiod_set_value_cansleep(sc->reset, 0);
+		usleep_range(10000, 11000);
+		gpiod_set_value_cansleep(sc->warm_reset, 0);
+		sc->powered = true;
+		return;
+	}
 	usleep_range(50, 100);
 
 	gpiod_set_value_cansleep(sc->power, 1);
@@ -419,14 +442,14 @@ static void shannon_lost_work(struct work_struct *work)
 	scoped_guard(mutex, &sc->link_lock)
 		if (!sc->modem || !sc->link_lost)
 			return;
-	dev_err(&sc->spi->dev, "modem lost on its link, powering it off\n");
+	dev_err(sc->dev, "modem lost on its link, powering it off\n");
 	shannon_power_off(sc);
 }
 
 /* Read the BOOT section of the image into a buffer of its own size */
 static int shannon_read_boot(struct shannon_ctrl *sc, void **buf, size_t *len)
 {
-	struct device *dev = &sc->spi->dev;
+	struct device *dev = sc->dev;
 	struct shannon_toc_entry *toc, *e = NULL;
 	const struct firmware *fw;
 	size_t toc_size = SHANNON_TOC_MAX * sizeof(*toc);
@@ -516,7 +539,7 @@ static u32 shannon_plat(struct device_node *np, const char *name)
 static void shannon_handover_fill(struct shannon_ctrl *sc,
 				  struct shannon_handover *hb)
 {
-	struct device *dev = &sc->spi->dev;
+	struct device *dev = sc->dev;
 	struct device_node *np;
 	const struct firmware *fw;
 	const char *imei;
@@ -567,7 +590,7 @@ static void shannon_handover_fill(struct shannon_ctrl *sc,
  */
 static int shannon_link_up(struct shannon_ctrl *sc, struct pci_dev **modem)
 {
-	struct device *dev = &sc->spi->dev;
+	struct device *dev = sc->dev;
 	struct device_node *rp_np;
 	struct device *rp_dev;
 	struct pci_dev *rp, *pdev;
@@ -594,7 +617,11 @@ static int shannon_link_up(struct shannon_ctrl *sc, struct pci_dev **modem)
 	sc->rp = rp;
 
 	shannon_handover_fill(sc, &hb);
-	shannon_shm_boot_init(sc->shm, &hb);
+	if (sc->rom && (!hb.cpid[0][0] || !hb.cpsig[0])) {
+		memzero_explicit(&hb, sizeof(hb));
+		return dev_err_probe(dev, -ENODATA, "missing modem handover\n");
+	}
+	shannon_shm_boot_init(sc->shm, &hb, !!sc->rom);
 	memzero_explicit(&hb, sizeof(hb));
 
 	/* The modem trains its link only while the AP holds it awake */
@@ -630,9 +657,61 @@ static int shannon_link_up(struct shannon_ctrl *sc, struct pci_dev **modem)
 	return *modem ? 0 : -ENODEV;
 }
 
+/* ROM mailbox in the reserved MSI page. The image must be 64K aligned. */
+#define S5300_STAGE		0x10
+#define S5300_STAGE_DONE	GENMASK(13, 0)
+#define S5300_ADDR_LO		0x14
+#define S5300_ADDR_HI		0x18
+#define S5300_SIZE		0x1c
+
+static int s5300_load_rom(struct shannon_ctrl *sc, struct pci_dev *modem,
+			  const void *buf, size_t len)
+{
+	phys_addr_t addr = sc->ipc_phys + SZ_64K;
+	u32 stage;
+	int ret, val;
+
+	if (modem->driver != &shannon_pci_driver)
+		return -ENODEV;
+	memcpy_toio(sc->shm + SZ_64K, buf, len);
+	writel(lower_32_bits(addr), sc->rom + S5300_ADDR_LO);
+	writel(upper_32_bits(addr), sc->rom + S5300_ADDR_HI);
+	writel(len, sc->rom + S5300_SIZE);
+	shannon_rom_start(modem);
+	ret = readl_poll_timeout(sc->rom + S5300_STAGE, stage,
+				 stage == S5300_STAGE_DONE, 10000, 2000000);
+	if (ret) {
+		dev_err(sc->dev, "ROM stopped at stage %#x\n", stage);
+		return ret;
+	}
+
+	/* The ROM hands PCIe to the loader. Restore the endpoint's saved
+	 * BARs and MSI configuration only once the loader signals wake.
+	 */
+	pci_save_state(sc->rp);
+	pci_save_state(modem);
+	pci_clear_master(modem);
+	gpiod_set_value_cansleep(sc->ap_wakeup, 0);
+	ret = pci_root_port_power_off_link(sc->rp);
+	if (ret)
+		return ret;
+	ret = read_poll_timeout(gpiod_get_value_cansleep, val, val == 1,
+				10000, 2000000, false, sc->cp_wakeup);
+	gpiod_set_value_cansleep(sc->ap_wakeup, 1);
+	usleep_range(5000, 6000);
+	pci_cfg_access_lock(sc->rp);
+	val = pci_bridge_secondary_bus_reset(sc->rp);
+	pci_cfg_access_unlock(sc->rp);
+	if (val || !pci_device_is_present(modem))
+		return -ENODEV;
+	pci_restore_state(modem);
+	pci_set_master(modem);
+	return ret;
+}
+
 static int shannon_boot(struct shannon_ctrl *sc)
 {
-	struct device *dev = &sc->spi->dev;
+	struct device *dev = sc->dev;
 	struct pci_dev *modem;
 	size_t len;
 	void *buf;
@@ -642,7 +721,24 @@ static int shannon_boot(struct shannon_ctrl *sc)
 	if (ret)
 		return ret;
 
+	if (sc->rom)
+		writel(0, sc->rom + S5300_STAGE);
 	shannon_power_on(sc);
+
+	if (sc->rom) {
+		ret = shannon_link_up(sc, &modem);
+		if (ret) {
+			kvfree(buf);
+			goto err_off;
+		}
+		ret = s5300_load_rom(sc, modem, buf, len);
+		kvfree(buf);
+		if (ret) {
+			pci_dev_put(modem);
+			goto err_off;
+		}
+		goto stage2;
+	}
 
 	ret = spi_write(sc->spi, buf, len);
 	kvfree(buf);
@@ -664,6 +760,7 @@ static int shannon_boot(struct shannon_ctrl *sc)
 	if (ret)
 		goto err_off;
 
+stage2:
 	ret = shannon_pci_boot(modem, sc->fw_name);
 	if (!ret)
 		shannon_link_pm_start(sc, modem);
@@ -726,15 +823,15 @@ static void shannon_put_node(void *np)
 	of_node_put(np);
 }
 
-static int shannon_probe(struct spi_device *spi)
+static int shannon_ctrl_probe(struct device *dev, struct spi_device *spi)
 {
-	struct device *dev = &spi->dev;
 	struct shannon_ctrl *sc;
 	int ret;
 
 	sc = devm_kzalloc(dev, sizeof(*sc), GFP_KERNEL);
 	if (!sc)
 		return -ENOMEM;
+	sc->dev = dev;
 	sc->spi = spi;
 	ret = devm_mutex_init(dev, &sc->lock);
 	if (ret)
@@ -808,30 +905,60 @@ static int shannon_probe(struct spi_device *spi)
 		ret = of_reserved_mem_region_to_resource_byname(sc->pci_np, "ipc", &res);
 		if (ret)
 			return dev_err_probe(dev, ret, "no ipc memory region\n");
+		if (!spi && resource_size(&res) < SZ_8M)
+			return dev_err_probe(dev, -EINVAL, "short S5300 IPC region\n");
+		sc->ipc_phys = res.start;
 		sc->shm = devm_ioremap_wc(dev, res.start, resource_size(&res));
 		if (!sc->shm)
 			return -ENOMEM;
 	}
 
-	spi->bits_per_word = 8;
-	ret = spi_setup(spi);
-	if (ret)
-		return dev_err_probe(dev, ret, "SPI setup\n");
+	if (spi) {
+		spi->bits_per_word = 8;
+		ret = spi_setup(spi);
+		if (ret)
+			return dev_err_probe(dev, ret, "SPI setup\n");
+	} else {
+		struct resource res;
 
-	spi_set_drvdata(spi, sc);
+		ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
+		if (ret || resource_size(&res) < SZ_4K)
+			return dev_err_probe(dev, ret ?: -EINVAL, "no ROM mailbox\n");
+		sc->rom = devm_ioremap(dev, res.start, SZ_4K);
+		if (!sc->rom)
+			return -ENOMEM;
+		sc->warm_reset = devm_gpiod_get(dev, "warm-reset", GPIOD_OUT_HIGH);
+		if (IS_ERR(sc->warm_reset))
+			return dev_err_probe(dev, PTR_ERR(sc->warm_reset), "warm reset\n");
+		sc->pmic_reset = devm_gpiod_get(dev, "pmic-reset", GPIOD_OUT_HIGH);
+		if (IS_ERR(sc->pmic_reset))
+			return dev_err_probe(dev, PTR_ERR(sc->pmic_reset), "PMIC reset\n");
+	}
+
+	dev_set_drvdata(dev, sc);
 	devlink_register(sc->devlink);
 	return 0;
 }
 
-static void shannon_remove(struct spi_device *spi)
+static int shannon_probe(struct spi_device *spi)
 {
-	struct shannon_ctrl *sc = spi_get_drvdata(spi);
+	return shannon_ctrl_probe(&spi->dev, spi);
+}
+
+static void shannon_remove_ctrl(struct device *dev)
+{
+	struct shannon_ctrl *sc = dev_get_drvdata(dev);
 
 	devlink_unregister(sc->devlink);
 	scoped_guard(mutex, &sc->lock)
 		shannon_power_off(sc);
 	/* powered off, nothing queues it again */
 	cancel_work_sync(&sc->lost_work);
+}
+
+static void shannon_remove(struct spi_device *spi)
+{
+	shannon_remove_ctrl(&spi->dev);
 }
 
 /* The modem holds the link: it has to be off before the host goes down */
@@ -867,6 +994,41 @@ static struct spi_driver shannon_ctrl_driver = {
 	.shutdown = shannon_shutdown,
 };
 
+static int s5300_probe(struct platform_device *pdev)
+{
+	return shannon_ctrl_probe(&pdev->dev, NULL);
+}
+
+static void s5300_remove(struct platform_device *pdev)
+{
+	shannon_remove_ctrl(&pdev->dev);
+}
+
+static void s5300_shutdown(struct platform_device *pdev)
+{
+	struct shannon_ctrl *sc = platform_get_drvdata(pdev);
+
+	scoped_guard(mutex, &sc->lock)
+		shannon_power_off(sc);
+	cancel_work_sync(&sc->lost_work);
+}
+
+static const struct of_device_id s5300_match[] = {
+	{ .compatible = "samsung,s5300" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, s5300_match);
+
+static struct platform_driver s5300_driver = {
+	.driver = {
+		.name = "shannon-s5300",
+		.of_match_table = s5300_match,
+	},
+	.probe = s5300_probe,
+	.remove = s5300_remove,
+	.shutdown = s5300_shutdown,
+};
+
 static int __init shannon_init(void)
 {
 	int ret;
@@ -875,6 +1037,11 @@ static int __init shannon_init(void)
 	if (ret)
 		return ret;
 	ret = spi_register_driver(&shannon_ctrl_driver);
+	if (!ret) {
+		ret = platform_driver_register(&s5300_driver);
+		if (ret)
+			spi_unregister_driver(&shannon_ctrl_driver);
+	}
 	if (ret)
 		pci_unregister_driver(&shannon_pci_driver);
 	return ret;
@@ -883,6 +1050,7 @@ module_init(shannon_init);
 
 static void __exit shannon_exit(void)
 {
+	platform_driver_unregister(&s5300_driver);
 	spi_unregister_driver(&shannon_ctrl_driver);
 	pci_unregister_driver(&shannon_pci_driver);
 }

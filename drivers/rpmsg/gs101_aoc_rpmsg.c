@@ -45,7 +45,7 @@
 #define AOC_SERVICE_TYPE_QUEUE		0
 #define AOC_SERVICE_TYPE_RING		1
 #define AOC_SERVICE_DOORBELL(f)		(((f) >> 19) & 0x1f)
-#define AOC_NUM_DOORBELLS		16
+#define AOC_NUM_DOORBELLS		32
 
 /* Region 0 carries messages from the AoC, region 1 messages to it. */
 #define AOC_UP				0

@@ -67,7 +67,6 @@ patternProperties:
       compatible:
         enum:
           - qcom,sm7250-compute-noc
-          - qcom,sm7250-ipa-virt
           - qcom,sm7250-mc-virt
           - qcom,sm7250-qup-virt
 

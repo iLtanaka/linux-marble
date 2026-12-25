@@ -5,10 +5,12 @@
  */
 
 #include <linux/bits.h>
+#include <linux/extcon-provider.h>
 #include <linux/i2c.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/usb/typec_dp.h>
 #include <linux/usb/typec_mux.h>
@@ -57,6 +59,7 @@ struct fsa4480 {
 
 	struct typec_switch_dev *sw;
 	struct typec_mux_dev *mux;
+	struct extcon_dev *edev;
 
 	struct regmap *regmap;
 
@@ -66,6 +69,12 @@ struct fsa4480 {
 
 	u8 cur_enable;
 	bool swap_sbu_lanes;
+	bool needs_update;
+};
+
+static const unsigned int fsa4480_cables[] = {
+	EXTCON_JACK_HEADPHONE,
+	EXTCON_NONE,
 };
 
 static const struct regmap_config fsa4480_regmap_config = {
@@ -81,6 +90,7 @@ static int fsa4480_set(struct fsa4480 *fsa)
 	bool reverse = (fsa->orientation == TYPEC_ORIENTATION_REVERSE);
 	u8 enable = FSA4480_ENABLE_DEVICE;
 	u8 sel = 0;
+	int ret;
 
 	if (fsa->swap_sbu_lanes)
 		reverse = !reverse;
@@ -112,28 +122,50 @@ static int fsa4480_set(struct fsa4480 *fsa)
 	} else
 		return -EOPNOTSUPP;
 
+	/* A failed transfer can leave only part of the new route applied. */
+	fsa->needs_update = !!fsa->edev;
 	if (fsa->cur_enable & FSA4480_ENABLE_SBU) {
 		/* Disable SBU output while re-configuring the switch */
-		regmap_write(fsa->regmap, FSA4480_SWITCH_ENABLE,
-			     fsa->cur_enable & ~FSA4480_ENABLE_SBU);
+		ret = regmap_write(fsa->regmap, FSA4480_SWITCH_ENABLE,
+				   fsa->cur_enable & ~FSA4480_ENABLE_SBU);
+		if (ret && fsa->edev)
+			return ret;
 
 		/* 35us to allow the SBU switch to turn off */
 		usleep_range(35, 1000);
 	}
 
-	regmap_write(fsa->regmap, FSA4480_SWITCH_SELECT, sel);
-	regmap_write(fsa->regmap, FSA4480_SWITCH_ENABLE, enable);
+	ret = regmap_write(fsa->regmap, FSA4480_SWITCH_SELECT, sel);
+	if (ret && fsa->edev)
+		return ret;
+
+	ret = regmap_write(fsa->regmap, FSA4480_SWITCH_ENABLE, enable);
+	if (ret && fsa->edev)
+		return ret;
 
 	/* Start AUDIO JACK DETECTION to setup MIC, AGND & Sense muxes */
-	if (enable & FSA4480_ENABLE_AGND)
-		regmap_write(fsa->regmap, FSA4480_FUNCTION_ENABLE,
-			     FSA4480_ENABLE_AUTO_JACK_DETECT);
+	if (enable & FSA4480_ENABLE_AGND) {
+		ret = regmap_write(fsa->regmap, FSA4480_FUNCTION_ENABLE,
+				   FSA4480_ENABLE_AUTO_JACK_DETECT);
+		if (ret && fsa->edev)
+			return ret;
+	}
 
 	if (enable & FSA4480_ENABLE_SBU) {
 		/* 15us to allow the SBU switch to turn on again */
 		usleep_range(15, 1000);
 	}
 
+	if (IS_REACHABLE(CONFIG_EXTCON) && fsa->edev &&
+	    ((enable ^ fsa->cur_enable) & FSA4480_ENABLE_AGND)) {
+		ret = extcon_set_state_sync(fsa->edev, EXTCON_JACK_HEADPHONE,
+					    enable & FSA4480_ENABLE_AGND);
+		if (ret)
+			dev_warn_ratelimited(&fsa->client->dev,
+					     "Failed to notify headset change: %d\n", ret);
+	}
+
+	fsa->needs_update = false;
 	fsa->cur_enable = enable;
 
 	return 0;
@@ -147,10 +179,13 @@ static int fsa4480_switch_set(struct typec_switch_dev *sw,
 
 	mutex_lock(&fsa->lock);
 
-	if (fsa->orientation != orientation) {
-		fsa->orientation = orientation;
+	if (fsa->orientation != orientation || fsa->needs_update) {
+		enum typec_orientation previous = fsa->orientation;
 
+		fsa->orientation = orientation;
 		ret = fsa4480_set(fsa);
+		if (ret && fsa->edev)
+			fsa->orientation = previous;
 	}
 
 	mutex_unlock(&fsa->lock);
@@ -161,19 +196,24 @@ static int fsa4480_switch_set(struct typec_switch_dev *sw,
 static int fsa4480_mux_set(struct typec_mux_dev *mux, struct typec_mux_state *state)
 {
 	struct fsa4480 *fsa = typec_mux_get_drvdata(mux);
+	unsigned int svid = state->alt ? state->alt->svid : 0;
 	int ret = 0;
 
 	mutex_lock(&fsa->lock);
 
-	if (fsa->mode != state->mode) {
+	/* DisplayPort assignment D and the audio accessory share a mode number. */
+	if (fsa->mode != state->mode || fsa->needs_update ||
+	    (fsa->edev && fsa->svid != svid)) {
+		unsigned long previous_mode = fsa->mode;
+		unsigned int previous_svid = fsa->svid;
+
 		fsa->mode = state->mode;
-
-		if (state->alt)
-			fsa->svid = state->alt->svid;
-		else
-			fsa->svid = 0; // No SVID
-
+		fsa->svid = svid;
 		ret = fsa4480_set(fsa);
+		if (ret && fsa->edev) {
+			fsa->mode = previous_mode;
+			fsa->svid = previous_svid;
+		}
 	}
 
 	mutex_unlock(&fsa->lock);
@@ -193,15 +233,19 @@ static const int supported_data_lane_mapping[][DATA_LANES_COUNT] = {
 	[INVERT_LANE_MAPPING] = { 1, 0 },
 };
 
-static int fsa4480_parse_data_lanes_mapping(struct fsa4480 *fsa)
+static int fsa4480_parse_endpoint(struct fsa4480 *fsa, bool *audio)
 {
-	struct fwnode_handle *ep;
+	struct fwnode_handle *ep, *connector;
 	u32 data_lanes[DATA_LANES_COUNT];
 	int ret, i, j;
 
 	ep = fwnode_graph_get_next_endpoint(dev_fwnode(&fsa->client->dev), NULL);
 	if (!ep)
 		return 0;
+
+	connector = fwnode_graph_get_remote_port_parent(ep);
+	*audio = fwnode_property_read_bool(connector, "accessory-mode-audio");
+	fwnode_handle_put(connector);
 
 	ret = fwnode_property_read_u32_array(ep, "data-lanes", data_lanes, DATA_LANES_COUNT);
 	if (ret == -EINVAL)
@@ -249,6 +293,7 @@ static int fsa4480_probe(struct i2c_client *client)
 	struct typec_switch_desc sw_desc = { };
 	struct typec_mux_desc mux_desc = { };
 	struct fsa4480 *fsa;
+	bool audio = false;
 	int val = 0;
 	int ret;
 
@@ -259,7 +304,7 @@ static int fsa4480_probe(struct i2c_client *client)
 	fsa->client = client;
 	mutex_init(&fsa->lock);
 
-	ret = fsa4480_parse_data_lanes_mapping(fsa);
+	ret = fsa4480_parse_endpoint(fsa, &audio);
 	if (ret)
 		return ret;
 
@@ -298,6 +343,16 @@ static int fsa4480_probe(struct i2c_client *client)
 	regmap_write(fsa->regmap, FSA4480_SWITCH_SELECT, FSA4480_SEL_USB);
 	regmap_write(fsa->regmap, FSA4480_SWITCH_ENABLE, fsa->cur_enable);
 
+	if (IS_REACHABLE(CONFIG_EXTCON) && audio) {
+		fsa->edev = devm_extcon_dev_allocate(dev, fsa4480_cables);
+		if (IS_ERR(fsa->edev))
+			return PTR_ERR(fsa->edev);
+
+		ret = devm_extcon_dev_register(dev, fsa->edev);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to register extcon\n");
+	}
+
 	sw_desc.drvdata = fsa;
 	sw_desc.fwnode = dev_fwnode(dev);
 	sw_desc.set = fsa4480_switch_set;
@@ -326,6 +381,9 @@ static void fsa4480_remove(struct i2c_client *client)
 
 	typec_mux_unregister(fsa->mux);
 	typec_switch_unregister(fsa->sw);
+	if (IS_REACHABLE(CONFIG_EXTCON) && fsa->edev &&
+	    (fsa->cur_enable & FSA4480_ENABLE_AGND))
+		extcon_set_state_sync(fsa->edev, EXTCON_JACK_HEADPHONE, false);
 }
 
 static const struct i2c_device_id fsa4480_table[] = {

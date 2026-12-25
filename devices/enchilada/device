@@ -1,0 +1,5 @@
+# OnePlus 6
+name='OnePlus 6'
+vendor=qcom
+soc=sdm845
+boot=android-legacy

@@ -26,6 +26,13 @@ properties:
     maxItems: 1
     description: Offset of the charger peripheral within the PMIC.
 
+  interrupts:
+    maxItems: 1
+    description: USBIN plug-in, on both edges.
+
+  interrupt-names:
+    const: usb-plugin
+
   power-supplies:
     maxItems: 1
     description: |
@@ -41,6 +48,8 @@ unevaluatedProperties: false
 
 examples:
   - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
     pmic {
         #address-cells = <1>;
         #size-cells = <0>;
@@ -48,6 +57,8 @@ examples:
         charger@1000 {
             compatible = "qcom,pm7250b-charger";
             reg = <0x1000>;
+            interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>;
+            interrupt-names = "usb-plugin";
         };
     };
 ...

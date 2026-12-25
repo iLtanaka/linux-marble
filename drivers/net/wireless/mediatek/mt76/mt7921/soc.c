@@ -151,7 +151,15 @@ struct mt7921_soc {
 	const char *rom_fw;
 	const char *ram_fw;
 	int irq;
+	bool irq_wake_enabled;
+	bool drv_own_failed;
 };
+
+#ifdef CONFIG_PM
+static const struct wiphy_wowlan_support mt7921_soc_wowlan_support = {
+	.flags = WIPHY_WOWLAN_DISCONNECT | WIPHY_WOWLAN_SUPPORTS_GTK_REKEY,
+};
+#endif
 
 static struct mt7921_soc *mt7921_soc_get(struct mt792x_dev *dev)
 {
@@ -364,6 +372,66 @@ static int __mt7921_soc_drv_own(struct mt792x_dev *dev)
 	return -EIO;
 }
 
+static int mt7921_soc_wpdma_reinit_cond(struct mt792x_dev *dev)
+{
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
+	bool need_reinit;
+	int i;
+
+	if (soc->data->is_soc5_0)
+		return mt792x_wpdma_reinit_cond(dev);
+
+	/*
+	 * On soc7_0 (MT6897), WFSYS hardware WFDMA backup/restore preserves
+	 * GLO_CFG, DMASHDL, ring bases/sizes and RX ring indices across deep
+	 * sleep, but clears MT_WFDMA_NEED_REINIT and resets TX ring hardware
+	 * indices to 0. Resync TX software indices without tearing down RX
+	 * rings or DMASHDL.
+	 */
+	need_reinit = mt792x_dma_need_reinit(dev);
+	if (!need_reinit) {
+		for (i = 0; i < ARRAY_SIZE(dev->mt76.phy.q_tx); i++) {
+			struct mt76_queue *q = dev->mphy.q_tx[i];
+
+			if (!q || !q->ndesc || !q->regs)
+				continue;
+			spin_lock_bh(&q->lock);
+			if (q->head != readl(&q->regs->cpu_idx))
+				need_reinit = true;
+			spin_unlock_bh(&q->lock);
+			if (need_reinit)
+				break;
+		}
+	}
+	if (!need_reinit) {
+		for (i = 0; i < ARRAY_SIZE(dev->mt76.q_mcu); i++) {
+			struct mt76_queue *q = dev->mt76.q_mcu[i];
+
+			if (!q || !q->ndesc || !q->regs)
+				continue;
+			spin_lock_bh(&q->lock);
+			if (q->head != readl(&q->regs->cpu_idx))
+				need_reinit = true;
+			spin_unlock_bh(&q->lock);
+			if (need_reinit)
+				break;
+		}
+	}
+	if (!need_reinit)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(dev->mt76.phy.q_tx); i++)
+		mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[i], true);
+
+	for (i = 0; i < ARRAY_SIZE(dev->mt76.q_mcu); i++)
+		mt76_queue_tx_cleanup(dev, dev->mt76.q_mcu[i], true);
+
+	mt76_set(dev, MT_WFDMA_DUMMY_CR, MT_WFDMA_NEED_REINIT);
+	dev->pm.stats.lp_wake++;
+
+	return 0;
+}
+
 static int mt7921_soc_drv_own(struct mt792x_dev *dev)
 {
 	struct mt76_connac_pm *pm = &dev->pm;
@@ -373,7 +441,7 @@ static int mt7921_soc_drv_own(struct mt792x_dev *dev)
 	if (err)
 		return err;
 
-	mt792x_wpdma_reinit_cond(dev);
+	mt7921_soc_wpdma_reinit_cond(dev);
 	clear_bit(MT76_STATE_PM, &dev->mphy.state);
 
 	pm->stats.last_wake_event = jiffies;
@@ -954,6 +1022,11 @@ static int mt7921_soc_start_firmware(struct mt792x_dev *dev)
 	mt76_clear(dev, MT_DMASHDL_SW_CONTROL, MT_DMASHDL_DMASHDL_BYPASS);
 	mt76_set(dev, MT_WFDMA0_GLO_CFG_EXT0,
 		 MT_WFDMA0_GLO_CFG_EXT0_CSR_TX_DMASHDL_EN);
+	mt76_set(dev, MT_WFDMA_DUMMY_CR, MT_WFDMA_NEED_REINIT);
+
+#ifdef CONFIG_PM
+	dev->mt76.hw->wiphy->wowlan = &mt7921_soc_wowlan_support;
+#endif
 
 	return 0;
 }
@@ -1194,15 +1267,13 @@ static int mt7921_soc_mcu_send_message(struct mt76_dev *mdev,
 		return -EOPNOTSUPP;
 	}
 
-	if (cmd == MCU_CE_CMD(FWLOG_2_HOST) ||
-	    cmd == MCU_CE_CMD(CHIP_CONFIG) ||
+	if (cmd == MCU_CE_CMD(CHIP_CONFIG) ||
 	    cmd == MCU_CE_CMD(SET_RATE_TX_POWER)) { /* EXPERIMENT */
 		dev_kfree_skb(skb);
 		return 0;
 	}
 
 	if (READ_ONCE(dev->fw_sleepy)) {
-		struct mt7921_soc *soc = mt7921_soc_get(dev);
 		struct mt76_queue *q = mdev->q_mcu[MT_MCUQ_WM];
 		u32 didx;
 
@@ -1216,8 +1287,7 @@ static int mt7921_soc_mcu_send_message(struct mt76_dev *mdev,
 			dev_kfree_skb(skb);
 			return ret;
 		}
-		if (soc->data->is_soc5_0)
-			mt792x_wpdma_reinit_cond(dev);
+		mt7921_soc_wpdma_reinit_cond(dev);
 	}
 
 	if (cmd == MCU_CMD(FW_SCATTER)) {
@@ -1599,6 +1669,8 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_free_irq;
 
+	device_set_wakeup_capable(pdev_dev, true);
+
 	return 0;
 
 err_free_irq:
@@ -1621,6 +1693,7 @@ static void mt7921_soc_remove(struct platform_device *pdev)
 	struct mt7921_soc *soc = mt7921_soc_get(dev);
 	int ret;
 
+	device_set_wakeup_capable(&pdev->dev, false);
 	ret = mt7921_soc_unregister_device(soc);
 	set_bit(MT76_REMOVED, &dev->mphy.state);
 	devm_free_irq(&pdev->dev, soc->irq, dev);
@@ -1629,6 +1702,175 @@ static void mt7921_soc_remove(struct platform_device *pdev)
 		mtk_consys_power_off(soc->consys, MTK_CONSYS_WIFI);
 	mt76_free_device(&dev->mt76);
 }
+
+#ifdef CONFIG_PM_SLEEP
+static int mt7921_soc_suspend(struct device *device)
+{
+	struct mt76_dev *mdev = dev_get_drvdata(device);
+	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
+	struct mt76_connac_pm *pm = &dev->pm;
+	struct mt76_queue *q = mdev->q_mcu[MT_MCUQ_WM];
+	u32 didx;
+	int i;
+
+	flush_work(&dev->init_work);
+	if (!dev->hw_init_done)
+		return 0;
+
+	pm->suspended = true;
+	soc->drv_own_failed = false;
+	flush_work(&dev->reset_work);
+	cancel_delayed_work_sync(&pm->ps_work);
+	cancel_work_sync(&pm->wake_work);
+	mt7921_roc_abort_sync(dev);
+
+	/* Wait for pending MCU commands and TX frames to drain */
+	if (q && q->regs)
+		read_poll_timeout(readl, didx,
+				  didx == readl(&q->regs->cpu_idx),
+				  100, 200000, false, &q->regs->dma_idx);
+	if (dev->mphy.q_tx[0] && dev->mphy.q_tx[0]->regs)
+		read_poll_timeout(readl, didx,
+				  didx == readl(&dev->mphy.q_tx[0]->regs->cpu_idx),
+				  100, 200000, false,
+				  &dev->mphy.q_tx[0]->regs->dma_idx);
+	/* Let any events triggered by SET_SUSPEND_MODE drain while NAPI runs */
+	usleep_range(15000, 20000);
+
+	napi_disable(&mdev->tx_napi);
+	mt76_worker_disable(&mdev->tx_worker);
+	mt76_for_each_q_rx(mdev, i)
+		napi_disable(&mdev->napi[i]);
+
+	mt76_connac_tx_cleanup(mdev);
+
+	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
+	synchronize_irq(soc->irq);
+	tasklet_kill(&mdev->irq_tasklet);
+	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
+
+	if (device_may_wakeup(device)) {
+		if (!enable_irq_wake(soc->irq))
+			soc->irq_wake_enabled = true;
+		else
+			dev_warn(device, "Failed to enable wakeup IRQ %d\n",
+				 soc->irq);
+	}
+
+	return 0;
+}
+
+static int mt7921_soc_suspend_noirq(struct device *device)
+{
+	struct mt76_dev *mdev = dev_get_drvdata(device);
+	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
+	u32 sta, sw;
+
+	if (!dev->hw_init_done)
+		return 0;
+
+	tasklet_kill(&mdev->irq_tasklet);
+
+	/* Clear any stale latched WFDMA status before arming level wake IRQ */
+	sta = mt76_rr(dev, MT_WFDMA0_HOST_INT_STA);
+	if (sta)
+		mt76_wr(dev, MT_WFDMA0_HOST_INT_STA, sta);
+	sw = mt76_rr(dev, MT_MCU_CMD);
+	if (sw)
+		mt76_wr(dev, MT_MCU_CMD, sw);
+
+	if (soc->irq_wake_enabled)
+		mt76_wr(dev, dev->irq_map->host_irq_enable,
+			dev->irq_map->rx.data_complete_mask |
+			dev->irq_map->rx.wm_complete_mask |
+			MT_INT_MCU_CMD);
+	else
+		mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
+
+	return mt792xe_mcu_fw_pmctrl(dev);
+}
+
+static int mt7921_soc_resume_noirq(struct device *device)
+{
+	struct mt76_dev *mdev = dev_get_drvdata(device);
+	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
+	int err;
+
+	if (!dev->hw_init_done)
+		return 0;
+
+	err = __mt7921_soc_drv_own(dev);
+	if (err) {
+		soc->drv_own_failed = true;
+		return 0;
+	}
+
+	WRITE_ONCE(dev->fw_sleepy, false);
+
+	/* Keep WFDMA IRQ masked until NAPI is re-enabled in resume() */
+	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
+
+	return 0;
+}
+
+static int mt7921_soc_resume(struct device *device)
+{
+	struct mt76_dev *mdev = dev_get_drvdata(device);
+	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	struct mt7921_soc *soc = mt7921_soc_get(dev);
+	struct mt76_connac_pm *pm = &dev->pm;
+	int i;
+
+	if (!dev->hw_init_done)
+		return 0;
+
+	if (soc->irq_wake_enabled) {
+		disable_irq_wake(soc->irq);
+		soc->irq_wake_enabled = false;
+	}
+
+	if (!soc->drv_own_failed)
+		mt7921_soc_wpdma_reinit_cond(dev);
+
+	if (soc->data->infra_host_irq_ena)
+		mt76_wr(dev, soc->data->infra_host_irq_ena,
+			MT_SOC_INFRA_HOST_IRQ_ENA_WFDMA);
+
+	mt76_connac_irq_enable(&dev->mt76,
+			       dev->irq_map->tx.all_complete_mask |
+			       dev->irq_map->rx.all_complete_mask |
+			       MT_INT_MCU_CMD);
+
+	mt76_worker_enable(&mdev->tx_worker);
+	mt76_for_each_q_rx(mdev, i)
+		napi_enable(&mdev->napi[i]);
+	napi_enable(&mdev->tx_napi);
+
+	local_bh_disable();
+	mt76_for_each_q_rx(mdev, i)
+		napi_schedule(&mdev->napi[i]);
+	napi_schedule(&mdev->tx_napi);
+	local_bh_enable();
+
+	pm->suspended = false;
+
+	if (soc->drv_own_failed) {
+		soc->drv_own_failed = false;
+		mt792x_reset(&dev->mt76);
+	}
+
+	return 0;
+}
+#endif
+
+static const struct dev_pm_ops __maybe_unused mt7921_soc_pm_ops = {
+	SET_SYSTEM_SLEEP_PM_OPS(mt7921_soc_suspend, mt7921_soc_resume)
+	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(mt7921_soc_suspend_noirq,
+				      mt7921_soc_resume_noirq)
+};
 
 static const struct mt792x_dma_layout mt6897_dma_layout = {
 	.tx_data0 = mt792x_dma_ring(MT7921_TXQ_BAND0, MT7921_TX_RING_SIZE,
@@ -1749,6 +1991,7 @@ struct platform_driver mt7921_soc_driver = {
 	.driver = {
 		.name = "mt7921-soc",
 		.of_match_table = mt7921_soc_of_match,
+		.pm = pm_sleep_ptr(&mt7921_soc_pm_ops),
 	},
 	.probe = mt7921_soc_probe,
 	.remove = mt7921_soc_remove,

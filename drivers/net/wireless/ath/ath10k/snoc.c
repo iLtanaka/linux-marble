@@ -1809,6 +1809,13 @@ static int ath10k_snoc_probe(struct platform_device *pdev)
 			goto err_free_irq;
 
 		ar_snoc->num_vregs = ARRAY_SIZE(ath10k_regulators);
+		/*
+		 * Single-chain parts (WCN3950, WCN3988) have no second 3.3 V
+		 * chain: a tree without vdd-3.3-ch1 asks for none, instead of
+		 * a dummy regulator.
+		 */
+		if (!of_property_present(pdev->dev.of_node, "vdd-3.3-ch1-supply"))
+			ar_snoc->num_vregs--;
 	} else {
 		/*
 		 * The first regulator (vdd-0.8-cx-mx) is used to power on part

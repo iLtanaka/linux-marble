@@ -46,6 +46,16 @@ config TYPEC_TCPCI_MT6370
 	  This driver can also be built as a module. The module
 	  will be called "tcpci_mt6370".
 
+config TYPEC_TCPCI_MT6375
+	tristate "MediaTek MT6375 Type-C driver"
+	depends on MFD_MT6375
+	help
+	  MediaTek MT6375 is a multi-functional SubPMIC that includes a
+	  TCPCI-compliant USB Type-C and Power Delivery port controller.
+
+	  This driver can also be built as a module. The module
+	  will be called "tcpci_mt6375".
+
 config TYPEC_TCPCI_MAXIM
 	tristate "Maxim TCPCI based Type-C chip driver"
 	help

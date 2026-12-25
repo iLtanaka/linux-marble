@@ -20,6 +20,12 @@ properties:
   compatible:
     const: sgmicro,sgm41542
 
+  ce-gpios:
+    maxItems: 1
+    description:
+      GPIO connected to the active low charge enable (CE) pin. Without it,
+      the pin is taken to be tied low.
+
   input-current-limit-microamp:
     default: 2400000
     minimum: 100000
@@ -53,6 +59,46 @@ properties:
         $ref: /schemas/regulator/regulator.yaml
         unevaluatedProperties: false
     additionalProperties: false
+
+  motorola,mmi-temp-zones:
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    maxItems: 10
+    items:
+      items:
+        - description: up to which temperature in degrees Celsius, from the
+            end of the zone before, or from -20
+        - description: up to which voltage in mV, 0 is the maximum
+        - description: with which current in mA
+        - description: with which current in mA above that voltage
+    description:
+      Battery temperature zones of Motorola's charging policy, for its phones
+      whose SGM41542 TS pin is not on the battery. Charging then follows the
+      temperature that the fuel gauge of the monitored battery reads, and
+      only while it reads one.
+
+  motorola,max-fv-mv:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Maximum charge voltage, with motorola,mmi-temp-zones
+
+  motorola,max-fcc-ma:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Maximum charge current, with motorola,mmi-temp-zones
+
+  motorola,chrg-iterm-ma:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    default: 300
+    description:
+      The battery is full when the charge current fell to this, with
+      motorola,mmi-temp-zones
+
+dependentRequired:
+  motorola,mmi-temp-zones:
+    - monitored-battery
+    - motorola,max-fv-mv
+    - motorola,max-fcc-ma
+  motorola,max-fv-mv: [ "motorola,mmi-temp-zones" ]
+  motorola,max-fcc-ma: [ "motorola,mmi-temp-zones" ]
+  motorola,chrg-iterm-ma: [ "motorola,mmi-temp-zones" ]
 
 required:
   - compatible
@@ -92,5 +138,37 @@ examples:
             regulator-min-microvolt = <5000000>;
           };
         };
+      };
+    };
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    nd50: battery {
+      compatible = "simple-battery";
+      constant-charge-current-max-microamp = <1000000>;
+      constant-charge-voltage-max-microvolt = <4450000>;
+    };
+
+    i2c {
+      #address-cells = <1>;
+      #size-cells = <0>;
+
+      charger@3b {
+        compatible = "sgmicro,sgm41542";
+        reg = <0x3b>;
+        interrupt-parent = <&gpio0>;
+        interrupts = <96 IRQ_TYPE_EDGE_FALLING>;
+        ce-gpios = <&gpio0 36 GPIO_ACTIVE_LOW>;
+        input-current-limit-microamp = <3000000>;
+        monitored-battery = <&nd50>;
+        motorola,mmi-temp-zones = <0 4200 1000 0>,
+                                  <10 4250 2500 1000>,
+                                  <15 0 2500 2500>,
+                                  <45 0 4000 4000>,
+                                  <60 4200 4000 0>;
+        motorola,max-fv-mv = <4450>;
+        motorola,max-fcc-ma = <4000>;
+        motorola,chrg-iterm-ma = <243>;
       };
     };

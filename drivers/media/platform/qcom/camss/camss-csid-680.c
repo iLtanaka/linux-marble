@@ -12,6 +12,7 @@
 #include "camss.h"
 #include "camss-csid.h"
 #include "camss-csid-gen2.h"
+#include "camss-vfe.h"
 
 #define CSID_TOP_IO_PATH_CFG0(csid)				(0x4 * (csid))
 #define		CSID_TOP_IO_PATH_CFG0_INTERNAL_CSID		BIT(0)
@@ -165,8 +166,26 @@
 #define CSID_RDI_LINE_DROP_PATTERN(rdi)				(0x560 + 0x100 * (rdi))
 #define CSID_RDI_LINE_DROP_PERIOD(rdi)				(0x564 + 0x100 * (rdi))
 
+#define CSID_IPP_IRQ_STATUS 0x0ac
+#define CSID_IPP_IRQ_MASK 0x0b0
+#define CSID_IPP_IRQ_CLEAR 0x0b4
+#define CSID_IPP_CFG0 0x300
+#define CSID_IPP_CTRL 0x304
+#define CSID_IPP_MULTI_VCDT_CFG0 0x30c
+#define CSID_IPP_CFG1 0x310
+#define CSID_IPP_ERR_RECOVERY_CFG0 0x318
+#define CSID_IPP_CAMIF_FRAME_CFG 0x330
+#define CSID_IPP_EPOCH_IRQ_CFG 0x334
+#define CSID_IPP_HCROP 0x35c
+#define CSID_IPP_VCROP 0x360
+#define CSID_IPP_PIX_DROP_PATTERN 0x364
+#define CSID_IPP_IRQ_SUBSAMPLE_PATTERN 0x37c
+#define CSID_IPP_IRQ_SUBSAMPLE_PERIOD 0x380
+
 static inline int reg_update_rdi(struct csid_device *csid, int n)
 {
+	if (csid->camss->ife680_pix && !csid_is_lite(csid) && n == VFE_LINE_PIX)
+		return BIT(0) | BIT(16);
 	return BIT(4 + n) + BIT(20 + n);
 }
 
@@ -297,6 +316,57 @@ static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 
 	writel(val, csid->base + CSID_RDI_CFG0(port));
 }
 
+static void csid680_ipp(struct csid_device *csid, bool enable)
+{
+	struct v4l2_mbus_framefmt *in =
+		&csid->fmt[MSM_CSID_PAD_FIRST_SRC + VFE_LINE_PIX];
+	const struct csid_format_info *f =
+		csid_get_fmt_entry(csid->res->formats->formats,
+				   csid->res->formats->nformats, in->code);
+	unsigned int i;
+
+	if (!enable) {
+		writel(0, csid->base + CSID_IPP_IRQ_MASK);
+		writel(0, csid->base + CSID_IPP_CTRL);
+		writel(0, csid->base + CSID_IPP_CFG0);
+		return;
+	}
+	writel(0, csid->base + CSID_IPP_CTRL);
+	writel(0, csid->base + CSID_IPP_MULTI_VCDT_CFG0);
+	writel((f->data_type << 16) | (f->decode_format << 12),
+	       csid->base + CSID_IPP_CFG0);
+	writel(BIT(14) | BIT(13) | BIT(12) | BIT(9),
+	       csid->base + CSID_IPP_CFG1);
+	writel((in->width - 1) << 16, csid->base + CSID_IPP_HCROP);
+	writel((in->height - 1) << 16, csid->base + CSID_IPP_VCROP);
+	writel(9, csid->base + CSID_IPP_ERR_RECOVERY_CFG0);
+	/* CSIDCAMIFIPPTitan680 pixel pattern is carried with the pixel stream. */
+	switch (in->code) {
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+		i = 1;
+		break;
+	case MEDIA_BUS_FMT_SBGGR10_1X10:
+		i = 2;
+		break;
+	case MEDIA_BUS_FMT_SGBRG10_1X10:
+		i = 3;
+		break;
+	default:
+		i = 0;
+		break;
+	}
+	writel(i << 24, csid->base + CSID_IPP_CAMIF_FRAME_CFG);
+	writel((in->height / 2) << 16, csid->base + CSID_IPP_EPOCH_IRQ_CFG);
+	for (i = CSID_IPP_PIX_DROP_PATTERN; i <= CSID_IPP_IRQ_SUBSAMPLE_PERIOD;
+	     i += 4)
+		writel(0, csid->base + i);
+	writel(1, csid->base + CSID_IPP_IRQ_SUBSAMPLE_PATTERN);
+	writel(BIT(23), csid->base + CSID_IPP_IRQ_MASK);
+	writel(BIT(31) | (f->data_type << 16) | (f->decode_format << 12),
+	       csid->base + CSID_IPP_CFG0);
+	writel(1, csid->base + CSID_IPP_CTRL);
+}
+
 static void csid_configure_stream(struct csid_device *csid, u8 enable)
 {
 	int i;
@@ -306,6 +376,12 @@ static void csid_configure_stream(struct csid_device *csid, u8 enable)
 	/* Loop through all enabled ports and configure a stream for each */
 	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++) {
 		if (csid->phy.en_vc & BIT(i)) {
+			if (csid->camss->ife680_pix && !csid_is_lite(csid) &&
+			    i == VFE_LINE_PIX) {
+				__csid_configure_rx(csid, &csid->phy, 0);
+				csid680_ipp(csid, enable);
+				continue;
+			}
 			__csid_configure_rdi_stream(csid, enable, i, 0);
 			__csid_configure_rx(csid, &csid->phy, 0);
 			__csid_ctrl_rdi(csid, enable, i);
@@ -389,6 +465,17 @@ static irqreturn_t csid_isr(int irq, void *dev)
 	/* Latch and clear top level BUF_DONE status */
 	buf_done_val = readl(csid->base + CSID_BUF_DONE_IRQ_STATUS);
 	writel(buf_done_val, csid->base + CSID_BUF_DONE_IRQ_CLEAR);
+
+	if (csid->camss->ife680_pix && !csid_is_lite(csid)) {
+		val = readl(csid->base + CSID_IPP_IRQ_STATUS);
+		writel(val, csid->base + CSID_IPP_IRQ_CLEAR);
+		if (val & BIT(23))
+			csid_rup_complete(csid, VFE_LINE_PIX);
+		if (buf_done_val & BIT(6))
+			camss_buf_done(csid->camss, csid->id, 4);
+		if (buf_done_val & BIT(0))
+			camss_buf_done(csid->camss, csid->id, VFE_LINE_PIX);
+	}
 
 	/* Process state for each RDI channel */
 	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++) {

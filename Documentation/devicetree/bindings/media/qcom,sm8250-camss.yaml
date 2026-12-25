@@ -134,8 +134,15 @@ properties:
                   - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
 
             required:
-              - clock-lanes
               - data-lanes
+
+            if:
+              properties:
+                bus-type:
+                  const: 4
+            then:
+              required:
+                - clock-lanes
 
       port@1:
         $ref: /schemas/graph.yaml#/$defs/port-base

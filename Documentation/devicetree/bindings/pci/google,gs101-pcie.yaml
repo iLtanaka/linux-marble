@@ -16,46 +16,53 @@ description:
 
 properties:
   compatible:
-    const: google,gs101-pcie
+    enum:
+      - google,gs101-pcie
+      - google,gs201-pcie
 
   reg:
-    items:
-      - description: External Local Bus interface (ELBI) registers
-      - description: Data Bus Interface (DBI) registers
-      - description: PCIe configuration space region
+    minItems: 3
+    maxItems: 4
 
   reg-names:
-    items:
-      - const: elbi
-      - const: dbi
-      - const: config
+    oneOf:
+      - items:
+          - const: elbi
+          - const: dbi
+          - const: config
+      - items:
+          - const: elbi
+          - const: dbi
+          - const: config
+          - const: ia
 
   interrupts:
     maxItems: 1
 
   clocks:
-    items:
-      - description: DBI clock
-      - description: AXI master clock
-      - description: AXI slave clock
-      - description: APB clock
-      - description: Interrupt aggregator clock
-      - description: DBI UASC AXI clock
-      - description: DBI UASC APB clock
-      - description: AXI slave UASC AXI clock
-      - description: AXI slave UASC APB clock
+    minItems: 7
+    maxItems: 9
 
   clock-names:
-    items:
-      - const: dbi
-      - const: mstr
-      - const: slv
-      - const: apb
-      - const: ia
-      - const: uasc-dbi-aclk
-      - const: uasc-dbi-pclk
-      - const: uasc-slv-aclk
-      - const: uasc-slv-pclk
+    oneOf:
+      - items:
+          - const: dbi
+          - const: mstr
+          - const: slv
+          - const: apb
+          - const: ia
+          - const: uasc-dbi-aclk
+          - const: uasc-dbi-pclk
+          - const: uasc-slv-aclk
+          - const: uasc-slv-pclk
+      - items:
+          - const: dbi
+          - const: mstr
+          - const: slv
+          - const: apb
+          - const: ia
+          - const: qe-aclk
+          - const: qe-pclk
 
   phys:
     maxItems: 1
@@ -75,6 +82,33 @@ properties:
       A reserved page to take MSIs at, for an endpoint whose firmware sends
       them to a fixed address of host memory rather than the one it is given.
     maxItems: 1
+
+  samsung,sysreg:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: phandle of sysreg
+          - description: offset of the IOCC configuration register
+    description: SYSREG register controlling PCIe I/O coherency (gs201).
+
+  legacy-interrupt-controller:
+    type: object
+    additionalProperties: false
+    description: INTx child domain for gs201.
+
+    properties:
+      interrupt-controller: true
+
+      '#address-cells':
+        const: 0
+
+      '#interrupt-cells':
+        const: 1
+
+    required:
+      - interrupt-controller
+      - '#address-cells'
+      - '#interrupt-cells'
 
 patternProperties:
   "^pcie@":

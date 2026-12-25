@@ -1,0 +1,1005 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Google Pixel 7 Pro (cheetah) device tree source
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/soc/samsung,exynos-usi.h>
+#include <dt-bindings/sound/google,gs101-aoc.h>
+#include <dt-bindings/usb/pd.h>
+#include "gs201.dtsi"
+
+/ {
+	model = "Google Pixel 7 Pro";
+	compatible = "google,gs201-cheetah", "google,gs201";
+
+	/* ABL base-DTB match: (product id 0x09855000 | major rev). B0 = 1. */
+	soc_id = <0x09855001 0x0>;
+
+	aliases {
+		spi0 = &spi_0;
+	};
+
+	chosen {
+		/*
+		 * ABL requires bootargs to exist; once fdt-handoff replaces the
+		 * bootloader's tree, the vendor bootargs are replaced with these.
+		 */
+		bootargs = "console=tty0 fbcon=font:TER16x32 quiet splash plymouth.force-scale=1 vt.global_cursor_default=0 panic=10 rdinit=/init mem_sleep_default=s2idle printk.devkmsg=on bootconfig";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		framebuffer0: framebuffer@fac00000 {
+			compatible = "simple-framebuffer";
+			memory-region = <&cont_splash_mem>;
+			width = <1440>;
+			height = <3120>;
+			stride = <(1440 * 4)>;
+			format = "a8r8g8b8";
+			panel = <&panel>;
+			post-init-providers = <&panel>;
+		};
+
+		/*
+		 * Hand-off descriptor for the stock Pixel 7 Pro bootloader tree.
+		 * vendor_kernel_boot must keep the stock tree so ABL fixes up
+		 * usable memory and MAC addresses before the kernel swaps trees.
+		 */
+		fdt-handoff {
+			stock-compatible = "google,GS201 Cheetah";
+			stock-model = "Cheetah";
+			keep-initrd;
+			keep-chosen = "plat", "config/imei1", "config/imei2";
+
+			wifi-address {
+				stock-path = "/chosen/config";
+				stock-property = "wlan_mac1";
+				target = <&wifi>;
+				target-property = "local-mac-address";
+			};
+
+			bluetooth-address {
+				stock-path = "/chosen/config";
+				stock-property = "bt_addr";
+				target = <&bluetooth>;
+				target-property = "local-bd-address";
+				reverse-bytes;
+			};
+		};
+	};
+
+	/* 12 GiB; updated by the bootloader via fdt-handoff. */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x80000000>,
+		      <0x8 0x80000000 0x80000000>,
+		      <0x9 0x00000000 0x80000000>,
+		      <0x9 0x80000000 0x80000000>,
+		      <0xa 0x00000000 0x80000000>,
+		      <0xa 0x80000000 0x80000000>;
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4926000>;
+		voltage-max-design-microvolt = <4450000>;
+		voltage-min-design-microvolt = <3300000>;
+		constant-charge-voltage-max-microvolt = <4450000>;
+		constant-charge-current-max-microamp = <1466730>;
+	};
+
+	/* Goodix G7 UDFPS; Trusty owns SPI, Linux handles supply/reset/IRQ. */
+	fingerprint {
+		compatible = "goodix,g7-udfps";
+		interrupt-gpios = <&gpa9 2 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpp1 1 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&ldo15s>;
+		pinctrl-0 = <&fp_irq &fp_reset>;
+		pinctrl-names = "default";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&key_voldown>, <&key_volup>, <&key_power>;
+		pinctrl-names = "default";
+
+		button-vol-down {
+			label = "KEY_VOLUMEDOWN";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpa10 1 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-vol-up {
+			label = "KEY_VOLUMEUP";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpa8 5 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		button-power {
+			label = "KEY_POWER";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpa10 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+	};
+
+	reboot-mode {
+		compatible = "nvmem-reboot-mode";
+		nvmem-cells = <&nvmem_reboot_mode>;
+		nvmem-cell-names = "reboot-mode";
+		mode-bootloader = <0x800000fc>;
+	};
+
+	/* UFS VCC (gpp0-1, left on by bootloader). */
+	ufs_0_fixed_vcc_reg: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* S2MPG13 BUCKA ("SA", 1.8 V); supplies display VDDI and speaker amp VA. */
+	s2mpg13_bucka: regulator-s2mpg13-bucka {
+		compatible = "regulator-fixed";
+		regulator-name = "s2mpg13-bucka";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* Speaker amplifier VP tied to VSYS. */
+	amp_vp: regulator-amp-vp {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-vp";
+		regulator-min-microvolt = <4200000>;
+		regulator-max-microvolt = <4200000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	wlan_pwr: regulator-wlan {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-reg-on";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gph2 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+		pinctrl-0 = <&wlan_reg_on>;
+		pinctrl-names = "default";
+	};
+
+	/* Built-in digital microphones, wired to the AoC. */
+	mics: dmic-codec {
+		compatible = "dmic-codec";
+		#sound-dai-cells = <0>;
+	};
+
+	sound {
+		compatible = "google,gs101-sound";
+		model = "Pixel 7 Pro";
+
+		dai-link-media {
+			link-name = "Media Playback";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_EP6_RX>;
+			};
+		};
+
+		dai-link-low-latency {
+			link-name = "Low Latency Playback";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_EP2_RX>;
+			};
+		};
+
+		dai-link-mic {
+			link-name = "Mic Capture";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_EP1_TX>;
+			};
+		};
+
+		dai-link-feedback {
+			link-name = "Speaker Feedback";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_FEEDBACK_TX>;
+			};
+		};
+
+		dai-link-tdm-0-rx {
+			link-name = "TDM_0_RX";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_TDM_0_RX>;
+			};
+
+			codec {
+				sound-dai = <&amp_top 0>, <&amp_bottom 0>;
+			};
+		};
+
+		dai-link-internal-mic-tx {
+			link-name = "INTERNAL_MIC_TX";
+
+			cpu {
+				sound-dai = <&aoc_audio GS101_AOC_INTERNAL_MIC_TX>;
+			};
+
+			codec {
+				sound-dai = <&mics>;
+			};
+		};
+	};
+
+	modem {
+		compatible = "samsung,s5300";
+		enable-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gph1 3 GPIO_ACTIVE_LOW>;
+		warm-reset-gpios = <&gph1 6 GPIO_ACTIVE_LOW>;
+		pmic-reset-gpios = <&gpa0 3 GPIO_ACTIVE_LOW>;
+		pda-active-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>;
+		ap2cp-wakeup-gpios = <&gph0 2 GPIO_ACTIVE_HIGH>;
+		dump-noti-gpios = <&gph0 3 GPIO_ACTIVE_HIGH>;
+		ps-hold-gpios = <&gpa8 2 GPIO_ACTIVE_HIGH>;
+		cp2ap-wakeup-gpios = <&gpa8 3 GPIO_ACTIVE_HIGH>;
+		phone-active-gpios = <&gpa8 4 GPIO_ACTIVE_HIGH>;
+		memory-region = <&cp_msi_mem>;
+		firmware-name = "google/gs201-modem/modem.bin";
+		samsung,pcie-device = <&modem_pci>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Modem shared memory, stock's layout: 8 MiB of IPC, and 32 MiB
+		 * for the packet buffers split as 28 MiB down + 4 MiB up, plus
+		 * the page its MSIs land on.
+		 */
+		cp_ipc: cp-ipc@ea400000 {
+			reg = <0x0 0xea400000 0x800000>;
+			no-map;
+		};
+
+		cp_pktproc_dl: cp-pktproc-dl@e8000000 {
+			reg = <0x0 0xe8000000 0x1c00000>;
+			no-map;
+		};
+
+		/*
+		 * Right after the downlink buffers: stock reserves one
+		 * contiguous 32 MiB PKTPROC region and the CP firmware
+		 * expects the uplink half at 0x1c00000 from its start.
+		 */
+		cp_pktproc_ul: cp-pktproc-ul@e9c00000 {
+			reg = <0x0 0xe9c00000 0x400000>;
+			no-map;
+		};
+
+		cp_msi_mem: cp-msi@f6200000 {
+			reg = <0x0 0xf6200000 0x1000>;
+			no-map;
+		};
+
+		wifi_dma_pool: wifi-dma-pool {
+			compatible = "restricted-dma-pool";
+			size = <0x1000000>;
+			alignment = <0x0 0x200000>;
+			/* BCM4389 only addresses memory below 4 GiB */
+			alloc-ranges = <0x0 0x80000000 0x80000000>;
+		};
+
+		/*
+		 * MFC v15.6 firmware, contexts and frames. The MFC takes
+		 * 32-bit addresses, its SysMMU is left in bypass and the
+		 * firmware rejects buffers below its own base, so they all
+		 * come from one contiguous pool below 4 GiB. Reusable, so the
+		 * pages serve movable allocations while no video is decoded.
+		 * 256 MiB holds the firmware and a 4K stream decoded to
+		 * single-buffer NV12.
+		 */
+		mfc_pool: mfc-pool {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x10000000>;
+			/* read with the root's #address-cells (2), not #size-cells */
+			alignment = <0x0 0x200000>;
+			alloc-ranges = <0x0 0x80000000 0x80000000>;
+		};
+
+		ramoops@fd3ff000 {
+			compatible = "ramoops";
+			reg = <0x0 0xfd3ff000 0x400000>;
+			console-size = <0x200000>;
+			pmsg-size = <0x200000>;
+		};
+
+		cont_splash_mem: splash@fac00000 {
+			reg = <0x0 0xfac00000 (1440 * 3120 * 4)>;
+			no-map;
+		};
+	};
+};
+
+&trusty {
+	status = "okay";
+};
+
+&gsa_mailbox {
+	status = "okay";
+};
+
+&gsa {
+	status = "okay";
+};
+
+&aoc_sysmmu {
+	status = "okay";
+};
+
+&aoc_mbox_a32 {
+	status = "okay";
+};
+
+&aoc_mbox_f1 {
+	status = "okay";
+};
+
+&aoc_mbox_p6 {
+	status = "okay";
+};
+
+&aoc {
+	google,board-id = <0x30301>;
+	google,board-rev = <0x10000>;
+	sensors-1v8-supply = <&ldo7s>;
+	sensors-3v3-supply = <&ldo5s>;
+	status = "okay";
+};
+
+&acpm_ipc {
+	pmic-1 {
+		compatible = "samsung,s2mpg12-pmic";
+		interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>;
+		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
+		wakeup-source;
+
+		regulators {
+			/* AoC DMIC1 rail; left always on for the DSP. */
+			ldo20m: ldo20m {
+				regulator-name = "vddq_aoc_pdm";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+				regulator-always-on;
+			};
+
+			ldo25m: ldo25m {
+				regulator-name = "vdd_ts";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			ldo26m: ldo26m {
+				regulator-name = "avdd_ts";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo27m: ldo27m {
+				regulator-name = "vci_disp";
+				regulator-min-microvolt = <2500000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo28m: ldo28m {
+				regulator-name = "vddd_disp";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1200000>;
+			};
+		};
+	};
+
+	pmic-2 {
+		compatible = "samsung,s2mpg13-pmic";
+
+		regulators {
+			ldo5s: ldo5s {
+				regulator-name = "vdd_prox_3v3";
+				regulator-min-microvolt = <2500000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			ldo7s: ldo7s {
+				regulator-name = "vdd_sensors_1v8";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+			};
+
+			ldo15s: ldo15s {
+				regulator-name = "vdd_udfps";
+				regulator-min-microvolt = <2500000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			/* AoC DMIC3/DMIC2 rails; left always on for the DSP. */
+			ldo19s: ldo19s {
+				regulator-name = "vddq_dmic3";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+				regulator-always-on;
+			};
+
+			ldo20s: ldo20s {
+				regulator-name = "vddq_dmic2";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
+&cmu_dpu {
+	status = "okay";
+};
+
+&cmu_disp {
+	status = "okay";
+};
+
+&dpp0 {
+	status = "okay";
+};
+
+&dsi0 {
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "samsung,s6e3hc4";
+		reg = <0>;
+		reset-gpios = <&gpa7 1 GPIO_ACTIVE_LOW>;
+		vddi-supply = <&s2mpg13_bucka>;
+		vddd-supply = <&ldo28m>;
+		vci-supply = <&ldo27m>;
+		width-mm = <71>;
+		height-mm = <155>;
+	};
+};
+
+&decon0 {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+/* Touchscreen: Synaptics S3908 on USI0 SPI */
+&usi0 {
+	samsung,mode = <USI_MODE_SPI>;
+	status = "okay";
+};
+
+&spi_0 {
+	pinctrl-0 = <&spi0_bus &spi0_miso &spi0_cs_gpio>;
+	cs-gpios = <&gpp20 3 GPIO_ACTIVE_LOW>;
+	num-cs = <1>;
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "syna,s3908";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		interrupt-parent = <&gpa7>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gpp23 2 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&ldo25m>;
+		avdd-supply = <&ldo26m>;
+		pinctrl-0 = <&ts_irq &ts_reset>;
+		pinctrl-names = "default";
+		touchscreen-x-mm = <71>;
+		touchscreen-y-mm = <154>;
+	};
+};
+
+/* Speaker amplifiers: two Cirrus Logic CS35L41B on USI7 SPI (TDM0) */
+&usi7 {
+	samsung,mode = <USI_MODE_SPI>;
+	status = "okay";
+};
+
+&spi_7 {
+	status = "okay";
+	pinctrl-0 = <&spi7_bus &spi7_miso &amp_top_cs &amp_bottom_cs>;
+	cs-gpios = <&gpp14 3 GPIO_ACTIVE_LOW>, <&gpp22 1 GPIO_ACTIVE_LOW>;
+	num-cs = <2>;
+
+	amp_top: amplifier@0 {
+		compatible = "cirrus,cs35l41";
+		reg = <0>;
+		#sound-dai-cells = <1>;
+		interrupts-extended = <&gpa6 3 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&gpp17 1 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&amp_top_irq &amp_top_rst>;
+		pinctrl-names = "default";
+		VA-supply = <&s2mpg13_bucka>;
+		VP-supply = <&amp_vp>;
+		cirrus,subsystem-id = "cheetah";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <2500>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <30>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+		status = "okay";
+	};
+
+	amp_bottom: amplifier@1 {
+		compatible = "cirrus,cs35l41";
+		reg = <1>;
+		#sound-dai-cells = <1>;
+		interrupts-extended = <&gpa8 6 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&gpp25 2 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&amp_bottom_irq &amp_bottom_rst>;
+		pinctrl-names = "default";
+		VA-supply = <&s2mpg13_bucka>;
+		VP-supply = <&amp_vp>;
+		sound-name-prefix = "R";
+		cirrus,subsystem-id = "cheetah";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <2500>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <30>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+		status = "okay";
+	};
+};
+
+&usbdrd31_phy {
+	status = "okay";
+};
+
+&usb_dwc3 {
+	status = "okay";
+};
+
+&ufs_0 {
+	vcc-supply = <&ufs_0_fixed_vcc_reg>;
+	status = "okay";
+};
+
+&ufs_0_phy {
+	status = "okay";
+};
+
+&usi13 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_13 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	usb-typec@25 {
+		compatible = "maxim,max77759-tcpci", "maxim,max33359";
+		reg = <0x25>;
+		interrupts-extended = <&gpa9 7 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&typec_int>;
+		pinctrl-names = "default";
+		status = "disabled";
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "sink";
+			self-powered;
+			op-sink-microwatt = <2600000>;
+			sink-pdos = <PDO_FIXED(5000, 3000,
+					       (PDO_FIXED_DATA_SWAP
+						| PDO_FIXED_USB_COMM
+						| PDO_FIXED_HIGHER_CAP
+						| PDO_FIXED_DUAL_ROLE))
+				     PDO_FIXED(9000, 2200, 0)
+				     PDO_PPS_APDO(5000, 11000, 3000)>;
+			pd-disable;
+			typec-power-opmode = "default";
+		};
+	};
+
+	fuel-gauge@36 {
+		compatible = "maxim,max77759-fg";
+		reg = <0x36>;
+		interrupts-extended = <&gpa9 3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&if_pmic_fg_int>;
+		pinctrl-names = "default";
+		shunt-resistor-micro-ohms = <5000>;
+		monitored-battery = <&battery>;
+		power-supplies = <&if_pmic>;
+
+		maxim,fg-model = /bits/ 16 <
+			0xa4e0 0xb750 0xb8a0 0xba60 0xbc10 0xbdd0 0xbf30 0xc070
+			0xc1e0 0xc4b0 0xc7f0 0xcd80 0xd130 0xd4e0 0xd920 0xdca0
+			0x0120 0x1240 0x0c00 0x12a0 0x1400 0x1700 0x1060 0x0fd0
+			0x07e0 0x07f0 0x07c0 0x06d0 0x06c0 0x06f0 0x0640 0x0640
+			0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200
+			0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200 0x0200
+		>;
+		maxim,fg-params = /bits/ 16 <
+			0xf060	/* IAvgEmpty */
+			0x143b	/* RelaxCfg */
+			0x260e	/* LearnCfg */
+			0x4217	/* Config: external thermistor, TEx clear */
+			0x0090	/* Config2 */
+			0x5f00	/* FullSOCThr */
+			0x09c5	/* FullCapRep */
+			0x09c5	/* DesignCap */
+			0x3200	/* dPAcc */
+			0x0271	/* dQAcc */
+			0x09c5	/* FullCapNom */
+			0xa561	/* VEmpty */
+			0x2080	/* QRTable00 */
+			0x0e80	/* QRTable10 */
+			0x0580	/* QRTable20 */
+			0x0480	/* QRTable30 */
+			0x0770	/* RComp0 */
+			0x2202	/* TempCo */
+			0x0628	/* IChgTerm */
+			0xed51	/* TGain */
+			0x1eba	/* TOff */
+			0x0014	/* Curve */
+			0x3870	/* MiscCfg */
+			0x1900	/* AtRate */
+			0x2241	/* ConvgCfg */
+			0xc613	/* FilterCfg */
+			0x2d00	/* TaskPeriod */
+		>;
+	};
+
+	if_pmic: pmic@66 {
+		compatible = "maxim,max77759";
+		reg = <0x66>;
+		interrupts-extended = <&gpa9 4 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&if_pmic_int>;
+		pinctrl-names = "default";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		monitored-battery = <&battery>;
+
+		gpio {
+			compatible = "maxim,max77759-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		nvmem-0 {
+			compatible = "maxim,max77759-nvmem";
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				nvmem_reboot_mode: reboot-mode@0 {
+					reg = <0x0 0x4>;
+				};
+
+				boot-reason@4 {
+					reg = <0x4 0x4>;
+				};
+
+				shutdown-user-flag@8 {
+					reg = <0x8 0x1>;
+				};
+
+				rsoc@a {
+					reg = <0xa 0x2>;
+				};
+			};
+		};
+	};
+};
+
+/* Haptics: Cirrus Logic CS40L26A on USI8 I2C */
+&pinctrl_peric0 {
+	status = "okay";
+
+	fp_reset: fp-reset-pins {
+		samsung,pins = "gpp1-1";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	amp_top_cs: amp-top-cs-pins {
+		samsung,pins = "gpp14-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_5_MA>;
+	};
+
+	amp_top_rst: amp-top-rst-pins {
+		samsung,pins = "gpp17-1";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	bt_reg_on: bt-reg-on-pins {
+		samsung,pins = "gpp16-2";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	bt_dev_wake: bt-dev-wake-pins {
+		samsung,pins = "gpp16-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&usi8 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_8 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	haptics: haptic-driver@43 {
+		compatible = "cirrus,cs40l26a";
+		reg = <0x43>;
+		interrupts-extended = <&gpa8 1 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gpp24 3 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&hapt_amp_irq &hapt_amp_rst>;
+		pinctrl-names = "default";
+		cirrus,boost-peak-microamp = <2500000>;
+		cirrus,boost-ctl-microvolt = <11000000>;
+		cirrus,lra-f0-hz = <145>;
+		cirrus,lra-redc-micro-ohms = <13000000>;
+	};
+};
+
+&pinctrl_far_alive {
+	amp_top_irq: amp-top-irq-pins {
+		samsung,pins = "gpa6-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	amp_bottom_irq: amp-bottom-irq-pins {
+		samsung,pins = "gpa8-6";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	hapt_amp_irq: hapt-amp-irq-pins {
+		samsung,pins = "gpa8-1";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	wlan_host_wake: wlan-host-wake-pins {
+		samsung,pins = "gpa6-1";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	bt_host_wake: bt-host-wake-pins {
+		samsung,pins = "gpa6-6";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&pinctrl_peric1 {
+	amp_bottom_cs: amp-bottom-cs-pins {
+		samsung,pins = "gpp22-1";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	amp_bottom_rst: amp-bottom-rst-pins {
+		samsung,pins = "gpp25-2";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	hapt_amp_rst: hapt-amp-rst-pins {
+		samsung,pins = "gpp24-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&pinctrl_gpio_alive {
+	fp_irq: fp-irq-pins {
+		samsung,pins = "gpa9-2";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	if_pmic_fg_int: if-pmic-fg-int-pins {
+		samsung,pins = "gpa9-3";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	if_pmic_int: if-pmic-int-pins {
+		samsung,pins = "gpa9-4";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	typec_int: typec-int-pins {
+		samsung,pins = "gpa9-7";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
+&pinctrl_hsi2 {
+	status = "okay";
+
+	wlan_reg_on: wlan-reg-on-pins {
+		samsung,pins = "gph2-4";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+
+	wlan_dev_wake: wlan-dev-wake-pins {
+		samsung,pins = "gph2-5";
+		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
+	};
+};
+
+/* Wi-Fi: BCM4389 on PCIe GEN4A_1 */
+&pcie_1 {
+	status = "okay";
+	pinctrl-0 = <&pcie1_clkreq>, <&pcie1_perst>, <&wlan_dev_wake>,
+		    <&wlan_host_wake>;
+	pinctrl-names = "default";
+
+	pcie@0,0 {
+		compatible = "pciclass,0604";
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		vpcie3v3-supply = <&wlan_pwr>;
+
+		wifi: wifi@0,0 {
+			compatible = "pci14e4,4441";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			brcm,board-type = "google,gs201-cheetah";
+			memory-region = <&wifi_dma_pool>;
+			/* Filled in from the bootloader (fdt-handoff wifi-address) */
+			local-mac-address = [00 00 00 00 00 00];
+		};
+	};
+};
+
+&pcie_1_phy {
+	status = "okay";
+};
+
+/* Bluetooth: BCM4389 UART on APM USI1 */
+&cmu_apm {
+	status = "okay";
+};
+
+&usi_apm1 {
+	status = "okay";
+};
+
+&serial_apm1 {
+	status = "okay";
+
+	bluetooth: bluetooth {
+		compatible = "brcm,bcm4389-bt";
+		shutdown-gpios = <&gpp16 2 GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&gpp16 3 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&gpa6 6 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "host-wakeup";
+		pinctrl-0 = <&bt_reg_on &bt_dev_wake &bt_host_wake>;
+		pinctrl-names = "default";
+		max-speed = <3000000>;
+		/* Filled in from the bootloader (fdt-handoff bluetooth-address) */
+		local-bd-address = [00 00 00 00 00 00];
+	};
+};
+
+&usi15 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c_15 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/* The flash LED, used as a torch: HWEN is only raised while it is lit. */
+	led-controller@63 {
+		compatible = "ti,lm3644";
+		reg = <0x63>;
+		enable-gpios = <&gpp8 2 GPIO_ACTIVE_HIGH>;
+
+		led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			led-sources = <1 2>;
+			led-max-microamp = <50000>;
+		};
+	};
+};
+
+/* The S5300 starts on PCIe, including the first ROM transfer. */
+&pcie_0 {
+	status = "okay";
+	memory-region = <&cp_msi_mem>;
+
+	pcie@0,0 {
+		compatible = "pciclass,0604";
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		modem_pci: modem@0,0 {
+			compatible = "pci144d,a5a5";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			memory-region = <&cp_ipc>, <&cp_pktproc_dl>,
+					<&cp_pktproc_ul>;
+			memory-region-names = "ipc", "pktproc-dl", "pktproc-ul";
+		};
+	};
+};
+
+&pcie_0_phy {
+	status = "okay";
+};
+
+&mfc {
+	memory-region = <&mfc_pool>;
+	status = "okay";
+};

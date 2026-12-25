@@ -140,6 +140,23 @@ static const struct exynos_mbox_driver_data exynos_gs101_aoc_mbox_data = {
 };
 
 /*
+ * gs201 AoC mailboxes share the same register layout, but their APB clock is
+ * not exposed as an independent gate to the application processor.
+ */
+static const struct exynos_mbox_driver_data exynos_gs201_aoc_mbox_data = {
+	.intgr = EXYNOS_MBOX_INTGR0,
+	.intgr_shift = 0,
+	.intmr = EXYNOS_MBOX_INTMR1,
+	.intmr_mask = GENMASK(15, 0),
+	.num_chans = 16,
+	.mode = EXYNOS_MBOX_DOORBELL,
+	.intsr_remote = EXYNOS_MBOX_INTSR0,
+	.intcr = EXYNOS_MBOX_INTCR1,
+	.intmsr = EXYNOS_MBOX_INTMSR1,
+	.pclk_optional = true,
+};
+
+/*
  * The mailbox to gs101's Google Security Anchor (GSA): one channel, a request
  * and its reply in the shared registers. The GSA side clocks it.
  */
@@ -315,6 +332,10 @@ static struct mbox_chan *exynos_mbox_of_xlate(struct mbox_controller *mbox,
 }
 
 static const struct of_device_id exynos_mbox_match[] = {
+	{
+		.compatible = "google,gs201-aoc-mbox",
+		.data = &exynos_gs201_aoc_mbox_data
+	},
 	{
 		.compatible = "google,gs101-aoc-mbox",
 		.data = &exynos_gs101_aoc_mbox_data

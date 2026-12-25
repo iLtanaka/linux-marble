@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,amb655x.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung AMB655X 1080x2400 AMOLED DSI panel
+
+maintainers:
+  - DRM panel maintainers <dri-devel@lists.freedesktop.org>
+
+description:
+  The Samsung AMB655X is a 6.55-inch command mode panel connected
+  over four MIPI DSI lanes. It uses Display Stream Compression.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,amb655x
+
+  reg:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  vddio-supply:
+    description: I/O power supply
+
+  vdd-supply:
+    description: Panel logic power supply
+
+  avdd-supply:
+    description: Analog power supply
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddio-supply
+  - vdd-supply
+  - avdd-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,amb655x";
+            reg = <0>;
+            reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+            vddio-supply = <&pm8350c_l12>;
+            vdd-supply = <&pm8350c_l13>;
+            avdd-supply = <&display_panel_avdd>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&mdss_dsi0_out>;
+                };
+            };
+        };
+    };
+...

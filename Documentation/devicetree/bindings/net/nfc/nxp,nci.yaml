@@ -28,7 +28,18 @@ properties:
     description: Output GPIO pin used to enter firmware download mode
 
   interrupts:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: Controller interrupt
+      - description:
+          CLKREQ, the controller's request for its reference clock, where
+          it reaches the clock source through an interrupt controller
+
+  interrupt-names:
+    minItems: 1
+    items:
+      - const: irq
+      - const: clkreq
 
   reg:
     maxItems: 1

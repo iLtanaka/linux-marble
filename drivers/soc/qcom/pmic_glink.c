@@ -363,6 +363,21 @@ static int pmic_glink_probe(struct platform_device *pdev)
 	__pmic_glink = pg;
 	mutex_unlock(&__pmic_glink_lock);
 
+	/*
+	 * rpmsg_dev_probe() destroys the endpoint when probe returns any error,
+	 * and the PMIC_RTR_ADSP_APPS endpoint may appear before this platform
+	 * device gets past its pd-mapper deferral. Register the rpmsg driver
+	 * only now: an endpoint that already exists is bound here, and one that
+	 * appears later finds the platform side ready.
+	 */
+	ret = register_rpmsg_driver(&pmic_glink_rpmsg_driver);
+	if (ret) {
+		mutex_lock(&__pmic_glink_lock);
+		__pmic_glink = NULL;
+		mutex_unlock(&__pmic_glink_lock);
+		goto out_release_aux_devices;
+	}
+
 	return 0;
 
 out_release_aux_devices:
@@ -386,6 +401,9 @@ out_release_pdr_handle:
 static void pmic_glink_remove(struct platform_device *pdev)
 {
 	struct pmic_glink *pg = dev_get_drvdata(&pdev->dev);
+
+	/* Drop the endpoint before clients and the GLINK service go away. */
+	unregister_rpmsg_driver(&pmic_glink_rpmsg_driver);
 
 	pdr_handle_release(pg->pdr);
 
@@ -472,25 +490,13 @@ static struct platform_driver pmic_glink_driver = {
 
 static int pmic_glink_init(void)
 {
-	int ret;
-
-	ret = platform_driver_register(&pmic_glink_driver);
-	if (ret < 0)
-		return ret;
-
-	ret = register_rpmsg_driver(&pmic_glink_rpmsg_driver);
-	if (ret < 0) {
-		platform_driver_unregister(&pmic_glink_driver);
-		return ret;
-	}
-
-	return 0;
+	/* The rpmsg driver is registered from a successful platform probe. */
+	return platform_driver_register(&pmic_glink_driver);
 }
 module_init(pmic_glink_init);
 
 static void pmic_glink_exit(void)
 {
-	unregister_rpmsg_driver(&pmic_glink_rpmsg_driver);
 	platform_driver_unregister(&pmic_glink_driver);
 }
 module_exit(pmic_glink_exit);

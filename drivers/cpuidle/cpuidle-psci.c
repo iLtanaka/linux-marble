@@ -405,7 +405,9 @@ static int psci_idle_init_cpu(struct device *dev, int cpu)
 	 */
 	ret = psci_cpu_init_idle(dev, drv, cpu, ret);
 	if (ret) {
-		pr_err("CPU %d failed to PSCI idle\n", cpu);
+		/* The CPU PM domains may not be up yet: the probe is retried */
+		if (ret != -EPROBE_DEFER)
+			pr_err("CPU %d failed to PSCI idle\n", cpu);
 		return ret;
 	}
 

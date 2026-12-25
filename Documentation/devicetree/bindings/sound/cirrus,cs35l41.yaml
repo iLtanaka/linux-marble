@@ -157,6 +157,16 @@ properties:
       Subsystem ID. If this property is present, it sets the system name,
       used to identify the firmware and tuning to load.
 
+  cirrus,pll-source:
+    description:
+      PLL reference input used by the amplifier when the codec has to
+      configure its PLL itself.
+    $ref: /schemas/types.yaml#/definitions/string
+    enum:
+      - sclk
+      - lrclk
+      - mclk
+
 required:
   - compatible
   - reg

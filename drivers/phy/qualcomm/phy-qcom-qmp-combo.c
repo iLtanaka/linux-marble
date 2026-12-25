@@ -3536,14 +3536,23 @@ static bool qmp_combo_configure_dp_mode(struct qmp_combo *qmp)
 {
 	bool reverse = (qmp->orientation == TYPEC_ORIENTATION_REVERSE);
 	const struct phy_configure_opts_dp *dp_opts = &qmp->dp_opts;
+	unsigned int lanes = dp_opts->lanes;
 	u32 val;
+
+	/*
+	 * msm_dp caps dp_opts->lanes via phy_get_bus_width(); keep this clamp
+	 * as a safety net so PD_CTL never powers on the USB3 lane pair in
+	 * USB3DP mode.
+	 */
+	if (qmp->qmpphy_mode == QMPPHY_MODE_USB3DP && lanes > 2)
+		lanes = 2;
 
 	val = DP_PHY_PD_CTL_PWRDN | DP_PHY_PD_CTL_AUX_PWRDN |
 	      DP_PHY_PD_CTL_PLL_PWRDN | DP_PHY_PD_CTL_DP_CLAMP_EN;
 
-	if (dp_opts->lanes == 4 || reverse)
+	if (lanes == 4 || reverse)
 		val |= DP_PHY_PD_CTL_LANE_0_1_PWRDN;
-	if (dp_opts->lanes == 4 || !reverse)
+	if (lanes == 4 || !reverse)
 		val |= DP_PHY_PD_CTL_LANE_2_3_PWRDN;
 
 	writel(val, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
@@ -4229,6 +4238,13 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	unsigned int val;
 	int ret;
 
+	/*
+	 * Ensure USB PCS is powered up (active-low power-down cleared).
+	 * qmp_combo_usb_power_off() clears SW_PWRDN, while qmp_combo_com_init()
+	 * skips re-setting it if the DP sub-PHY still holds init_count > 0.
+	 */
+	qphy_setbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL], SW_PWRDN);
+
 	qmp_configure(qmp->dev, serdes, cfg->serdes_tbl, cfg->serdes_tbl_num);
 
 	/* Tx, Rx, and PCS configurations */
@@ -4260,15 +4276,10 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 			PHY_INIT_COMPLETE_TIMEOUT);
 	if (ret) {
 		dev_err(qmp->dev, "phy initialization timed-out\n");
-		goto err_disable_pipe_clk;
+		return ret;
 	}
 
 	return 0;
-
-err_disable_pipe_clk:
-	clk_disable_unprepare(qmp->pipe_clk);
-
-	return ret;
 }
 
 static int qmp_combo_usb_power_off(struct phy *phy)
@@ -4842,6 +4853,9 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	}
 
 	if (new_mode == qmp->qmpphy_mode) {
+		if (qmp->dp_phy)
+			phy_set_bus_width(qmp->dp_phy,
+					  new_mode == QMPPHY_MODE_USB3DP ? 2 : 4);
 		dev_dbg(qmp->dev, "typec_mux_set: same qmpphy mode, bail out\n");
 		return 0;
 	}
@@ -4855,6 +4869,9 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 		qmp->qmpphy_mode, new_mode);
 
 	qmp->qmpphy_mode = new_mode;
+	if (qmp->dp_phy)
+		phy_set_bus_width(qmp->dp_phy,
+				  new_mode == QMPPHY_MODE_USB3DP ? 2 : 4);
 
 	if (qmp->init_count) {
 		if (qmp->usb_init_count)
@@ -5325,6 +5342,8 @@ static int qmp_combo_probe(struct platform_device *pdev)
 	}
 
 	phy_set_drvdata(qmp->dp_phy, qmp);
+	phy_set_bus_width(qmp->dp_phy,
+			  qmp->qmpphy_mode == QMPPHY_MODE_USB3DP ? 2 : 4);
 
 	if (usb_np == dev->of_node)
 		phy_provider = devm_of_phy_provider_register(dev, qmp_combo_phy_xlate);

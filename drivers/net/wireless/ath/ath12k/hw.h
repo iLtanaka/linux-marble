@@ -239,6 +239,9 @@ struct ath12k_hw_params {
 	} client;
 
 	bool host_alloc_ml_id;
+
+	/* firmware must not switch to SBS on its own */
+	bool disable_async_sbs:1;
 };
 
 struct ath12k_hw_ops {

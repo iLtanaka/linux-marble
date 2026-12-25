@@ -26,6 +26,9 @@ properties:
   clocks:
     maxItems: 1
 
+  clock-frequency:
+    description: Frequency of the input clock in Hz.
+
   avdd-supply:
     description: Analog power supply.
 

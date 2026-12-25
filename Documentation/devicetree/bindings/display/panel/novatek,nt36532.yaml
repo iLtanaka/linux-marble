@@ -16,13 +16,28 @@ description:
 
 allOf:
   - $ref: panel-common.yaml#
+  - if:
+      properties:
+        compatible:
+          const: xiaomi,pipa-nt36532
+    then:
+      required:
+        - vddio-supply
+        - dvddbuck-supply
+        - dvddldo-supply
+    else:
+      required:
+        - vddi-supply
+        - avdd-supply
+        - avee-supply
 
 properties:
   compatible:
-    items:
-      - enum:
-          - lenovo,tb373fu-tianma-nt36532
-      - const: novatek,nt36532
+    oneOf:
+      - const: xiaomi,pipa-nt36532
+      - items:
+          - const: lenovo,tb373fu-tianma-nt36532
+          - const: novatek,nt36532
 
   reg:
     maxItems: 1
@@ -31,15 +46,17 @@ properties:
   vddi-supply: true
   avdd-supply: true
   avee-supply: true
+  vddio-supply: true
+  dvddbuck-supply: true
+  dvddldo-supply: true
   reset-gpios: true
   backlight: true
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
 
 required:
   - compatible
   - reg
-  - vddi-supply
-  - avdd-supply
-  - avee-supply
   - reset-gpios
 
 additionalProperties: false

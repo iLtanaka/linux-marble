@@ -546,8 +546,9 @@ def main():
 
     template_data = parse_template(template, kind)
     pagesize = template_data['pagesize']
-    if len(tail_data) % pagesize:
-        fail(f'{tail}: the tail is not a whole number of pages')
+    tail_align = max(pagesize, PAGE)
+    if len(tail_data) % tail_align:
+        fail(f'{tail}: the tail is not a whole number of {tail_align}-byte blocks')
     if append:
         template_data['cmdline'] = f"{template_data['cmdline']} {append}".strip()
         if len(template_data['cmdline']) >= 512:
@@ -558,10 +559,11 @@ def main():
     frame, image_text_offset = prepare_kernel(image, template_data, kind)
     dtb_bytes = dtb.read_bytes() if dtb is not None else template_data['dtb_data']
 
-    payload_size = (pagesize + align(len(frame), pagesize) +
-                    align(ramdisk.stat().st_size, pagesize) +
-                    align(len(dtb_bytes), pagesize) +
-                    len(tail_data))
+    base_size = (pagesize + align(len(frame), pagesize) +
+                 align(ramdisk.stat().st_size, pagesize) +
+                 align(len(dtb_bytes), pagesize))
+    tail_start = align(base_size, tail_align) if tail_data else base_size
+    payload_size = tail_start + len(tail_data)
     if payload_size + AVB_FOOTER_SIZE + 512 > partition_size:
         fail(f'{image}: kernel does not fit with the ramdisk, DTB and tail in '
              f'{partition_size} bytes')
@@ -577,7 +579,12 @@ def main():
             dtb_file.write_bytes(dtb_bytes)
         payload = make_payload(template_data, kernel, ramdisk, dtb_file, work)
         if tail_data:
+            pad = tail_start - payload.stat().st_size
+            if pad < 0:
+                fail(f'{output}: payload exceeds expected tail start')
             with payload.open('ab') as file:
+                if pad:
+                    file.write(b'\0' * pad)
                 file.write(tail_data)
         add_footer(payload, avb, partition_size)
         try:
@@ -620,9 +627,11 @@ def main():
             fail(f'{output}: the unpacked ramdisk differs')
         if (unpacked / 'dtb').read_bytes() != dtb_bytes:
             fail(f'{output}: the unpacked DTB differs')
-        start = (pagesize + align(len(frame), pagesize) +
-                 align(ramdisk.stat().st_size, pagesize) +
-                 align(len(dtb_bytes), pagesize))
+        start = align(
+            pagesize + align(len(frame), pagesize) +
+            align(ramdisk.stat().st_size, pagesize) +
+            align(len(dtb_bytes), pagesize),
+            tail_align)
         if tail_data and image_data[start:start + len(tail_data)] != tail_data:
             fail(f'{output}: the tail is not after the DTB')
         if evidence:

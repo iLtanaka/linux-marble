@@ -3,15 +3,21 @@
  * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/completion.h>
 #include <linux/mhi.h>
 #include <linux/module.h>
+#include <linux/property.h>
+#include <linux/qrtr.h>
 #include <linux/skbuff.h>
+#include <linux/unaligned.h>
 #include <net/sock.h>
 
 #include "qrtr.h"
 
 struct qrtr_mhi_dev {
 	struct qrtr_endpoint ep;
+	struct completion peer_hello;
+	bool wait_for_hello;
 	struct mhi_device *mhi_dev;
 	struct device *dev;
 };
@@ -36,6 +42,14 @@ static void qcom_mhi_qrtr_dl_callback(struct mhi_device *mhi_dev,
 				mhi_res->bytes_xferd);
 	if (rc == -EINVAL)
 		dev_err(qdev->dev, "invalid ipcrouter packet\n");
+
+	if (READ_ONCE(qdev->wait_for_hello) && !rc && mhi_res->bytes_xferd >= 8) {
+		const u8 *data = mhi_res->buf_addr;
+
+		if ((data[0] == 1 && get_unaligned_le32(data + 4) == QRTR_TYPE_HELLO) ||
+		    (data[0] == 3 && data[1] == QRTR_TYPE_HELLO))
+			complete(&qdev->peer_hello);
+	}
 
 	/* Done with the buffer, now recycle it for future use */
 	rc = mhi_queue_buf(mhi_dev, DMA_FROM_DEVICE, mhi_res->buf_addr,
@@ -109,6 +123,7 @@ static int qcom_mhi_qrtr_queue_dl_buffers(struct mhi_device *mhi_dev)
 static int qcom_mhi_qrtr_probe(struct mhi_device *mhi_dev,
 			       const struct mhi_device_id *id)
 {
+	struct device *parent = mhi_dev->mhi_cntrl->cntrl_dev;
 	struct qrtr_mhi_dev *qdev;
 	int rc;
 
@@ -119,6 +134,10 @@ static int qcom_mhi_qrtr_probe(struct mhi_device *mhi_dev,
 	qdev->mhi_dev = mhi_dev;
 	qdev->dev = &mhi_dev->dev;
 	qdev->ep.xmit = qcom_mhi_qrtr_send;
+	qdev->wait_for_hello = device_is_compatible(parent, "pci17cb,306") &&
+			       device_property_present(parent, "firmware-name");
+	if (qdev->wait_for_hello)
+		init_completion(&qdev->peer_hello);
 
 	dev_set_drvdata(&mhi_dev->dev, qdev);
 
@@ -134,6 +153,13 @@ static int qcom_mhi_qrtr_probe(struct mhi_device *mhi_dev,
 	rc = qcom_mhi_qrtr_queue_dl_buffers(mhi_dev);
 	if (rc)
 		goto err_unregister;
+
+	/* The flashless SDX55M ignores a host HELLO preceding its own. */
+	if (qdev->wait_for_hello) {
+		if (wait_for_completion_timeout(&qdev->peer_hello, msecs_to_jiffies(1500)))
+			qrtr_endpoint_hello(&qdev->ep);
+		WRITE_ONCE(qdev->wait_for_hello, false);
+	}
 
 	dev_dbg(qdev->dev, "Qualcomm MHI QRTR driver probed\n");
 

@@ -1,0 +1,5 @@
+# Xiaomi 11T Pro
+name='Xiaomi 11T Pro'
+vendor=qcom
+soc=sm8350
+boot=android-gki

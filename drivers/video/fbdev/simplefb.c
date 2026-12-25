@@ -310,6 +310,7 @@ static void simplefb_clocks_destroy(struct simplefb_par *par)
 	}
 
 	kfree(par->clks);
+	par->clks = NULL;
 }
 #else
 static int simplefb_clocks_get(struct simplefb_par *par,
@@ -423,6 +424,8 @@ static void simplefb_regulators_destroy(struct simplefb_par *par)
 	for (i = 0; i < par->regulator_count; i++)
 		if (par->regulators[i])
 			regulator_disable(par->regulators[i]);
+
+	par->regulators_enabled = false;
 }
 #else
 static int simplefb_regulators_get(struct simplefb_par *par,
@@ -713,8 +716,21 @@ error_release_mem_region:
 static void simplefb_remove(struct platform_device *pdev)
 {
 	struct fb_info *info = platform_get_drvdata(pdev);
+	struct simplefb_par *par = info->par;
 
-	/* simplefb_destroy takes care of info cleanup */
+	/*
+	 * Release device-managed resources while &pdev->dev is still bound.
+	 * If a client holds /dev/fb0 open across aperture handover,
+	 * simplefb_destroy() is deferred until close(), after
+	 * devres_release_all() has freed par->genpds, par->genpd_links, and
+	 * par->regulators and purged device links. The clocks go here too,
+	 * so the teardown keeps simplefb_destroy()'s order.
+	 */
+	simplefb_regulators_destroy(par);
+	simplefb_clocks_destroy(par);
+	simplefb_detach_genpds(par);
+
+	/* simplefb_destroy takes care of remaining info cleanup */
 	unregister_framebuffer(info);
 }
 

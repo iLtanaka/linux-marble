@@ -17,6 +17,7 @@ static inline char *shannon_fw_path(const char *fw_name, const char *file)
 
 extern struct pci_driver shannon_pci_driver;
 
+void shannon_rom_start(struct pci_dev *pdev);
 int shannon_pci_boot(struct pci_dev *pdev, const char *fw_name);
 void shannon_pci_set_waker(struct pci_dev *pdev, void (*wake)(void *ctx),
 			   void *ctx);
@@ -51,6 +52,7 @@ struct shannon_handover {
 } __packed;
 static_assert(sizeof(struct shannon_handover) == 0xa1);
 
-void shannon_shm_boot_init(void __iomem *shm, const struct shannon_handover *hb);
+void shannon_shm_boot_init(void __iomem *shm, const struct shannon_handover *hb,
+			   bool pcie_boot);
 
 #endif /* _SHANNON_H_ */

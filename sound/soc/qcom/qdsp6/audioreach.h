@@ -2,6 +2,7 @@
 
 #ifndef __AUDIOREACH_H__
 #define __AUDIOREACH_H__
+#include <linux/sizes.h>
 #include <linux/types.h>
 #include <linux/soc/qcom/apr.h>
 #include <uapi/sound/snd_ar_tokens.h>
@@ -25,9 +26,12 @@ struct q6apm_graph;
 #define MODULE_ID_TDM_SINK		0x0700100E
 #define MODULE_ID_TDM_SOURCE		0x0700100F
 #define MODULE_ID_SAL			0x07001010
+#define MODULE_ID_SPLITTER		0x07001011
 #define MODULE_ID_MFC			0x07001015
+#define MODULE_ID_RESAMPLER		0x07001018
 #define MODULE_ID_DATA_LOGGING		0x0700101A
 #define MODULE_ID_AAC_DEC		0x0700101F
+#define MODULE_ID_AUDIO_DAM_BUFFER	0x07001020
 #define MODULE_ID_CODEC_DMA_SINK	0x07001023
 #define MODULE_ID_CODEC_DMA_SOURCE	0x07001024
 #define MODULE_ID_FLAC_DEC		0x0700102F
@@ -35,6 +39,9 @@ struct q6apm_graph;
 #define MODULE_ID_MP3_DECODE		0x0700103B
 #define MODULE_ID_GAPLESS		0x0700104D
 #define MODULE_ID_DISPLAY_PORT_SINK	0x07001069
+#define MODULE_ID_ACD			0x070010CC
+#define MODULE_ID_STAGE1_PDK		0x070010D2
+#define MODULE_ID_HWAAD			0x070010E1
 #define MODULE_ID_SPEAKER_PROTECTION	0x070010E2
 #define MODULE_ID_SPEAKER_PROTECTION_VI	0x070010E3
 #define MODULE_ID_OPUS_DEC		0x07001174
@@ -43,6 +50,46 @@ struct q6apm_graph;
 
 #define APM_CMD_GET_SPF_STATE		0x01001021
 #define APM_CMD_RSP_GET_SPF_STATE	0x02001007
+
+/* Audio Module Data Base (AMDB) service, at AMDB_MODULE_INSTANCE_ID */
+#define AMDB_CMD_REGISTER_MODULES	0x0100101E
+#define AMDB_MODULE_REG_STRUCT_V1	1
+#define AMDB_INTERFACE_TYPE_CAPI	2
+#define AMDB_INTERFACE_VERSION_CAPI_V3	3
+
+/**
+ * struct amdb_module_registration - AMDB_CMD_REGISTER_MODULES payload header
+ * @proc_domain: processor domain the modules run in (APM_PROC_DOMAIN_ID_*)
+ * @num_modules: number of struct amdb_module_reg_info records that follow
+ * @struct_version: AMDB_MODULE_REG_STRUCT_V1
+ */
+struct amdb_module_registration {
+	u32 proc_domain;
+	u32 num_modules;
+	u32 struct_version;
+} __packed;
+
+/**
+ * struct amdb_module_reg_info - one CAPI v3 module of AMDB_CMD_REGISTER_MODULES
+ * @interface_type: AMDB_INTERFACE_TYPE_CAPI
+ * @interface_version: AMDB_INTERFACE_VERSION_CAPI_V3
+ * @module_type: AMDB module type (2: generic)
+ * @module_id: module ID the graphs name
+ * @file_name_len: bytes of shared object file name that follow
+ * @tag_len: bytes of entry point tag that follow the file name
+ * @error_code: written by the DSP for out-of-band payloads only
+ *
+ * Followed by the file name, the tag and padding to 4 bytes.
+ */
+struct amdb_module_reg_info {
+	u16 interface_type;
+	u16 interface_version;
+	u32 module_type;
+	u32 module_id;
+	u16 file_name_len;
+	u16 tag_len;
+	u32 error_code;
+} __packed;
 
 #define APM_MODULE_INSTANCE_ID		0x00000001
 #define PRM_MODULE_INSTANCE_ID		0x00000002
@@ -78,6 +125,33 @@ struct q6apm_graph;
 #define APM_CMD_CLOSE_ALL			0x01001013
 #define APM_CMD_REGISTER_SHARED_CFG		0x0100100A
 #define EVENT_ID_SH_MEM_PULL_PUSH_MODE_WATERMARK	0x0800101C
+#define PARAM_ID_DETECTION_ENGINE_CONFIG		0x08001049
+#define PARAM_ID_DETECTION_ENGINE_SOUND_MODEL		0x0800104C
+#define PARAM_ID_AUDIO_DAM_INPUT_PORTS_CFG		0x08001058
+#define PARAM_ID_AUDIO_DAM_OUTPUT_PORTS_CFG		0x08001059
+#define PARAM_ID_AUDIO_DAM_DOWNSTREAM_SETUP_DURATION	0x0800105A
+#define PARAM_ID_AUDIO_DAM_CTRL_TO_DATA_PORT_MAP	0x0800105B
+#define PARAM_ID_MLA_ENABLE				0x080011DF
+#define PARAM_ID_DETECTION_ENGINE_REGISTER_MULTI_SOUND_MODEL	0x0800124E
+#define PARAM_ID_ACD_STATIC_CFG				0x0800133B
+#define PARAM_ID_ACD_AMBIENCE_DYNAMIC_CFG		0x0800133C
+#define EVENT_ID_ACD_DETECTION_EVENT			0x0800133D
+#define PARAM_ID_SILENCE_DETECTION			0x08001AC2
+#define EVENT_ID_SILENCE_DETECTION			0x08001AC3
+
+struct param_id_silence_detection_t {
+	u32 enable_detection;
+	u32 detection_duration_ms;
+} __packed;
+
+struct event_cfg_silence_detection_status_t {
+	u32 status_ch_mask;
+} __packed;
+
+struct event_cfg_silence_detection_t {
+	u32 num_32_channel_group;
+	struct event_cfg_silence_detection_status_t detections[];
+} __packed;
 
 /**
  * struct event_cfg_sh_mem_pull_push_mode_watermark_t - Watermark config
@@ -433,6 +507,14 @@ struct apm_module_param_data  {
 
 #define APM_MODULE_PARAM_DATA_SIZE	sizeof(struct apm_module_param_data)
 
+/*
+ * Largest GPR packet sent in-band, headers included. The DSP receives GPR
+ * packets into fixed pools (512 and 4096 bytes in the AudioReach engine's
+ * example configuration) and the GLINK transmit path does not wait for a
+ * larger intent, so a longer parameter list is split between packets.
+ */
+#define AR_INBAND_PKT_MAX_SIZE		4096
+
 struct apm_module_param_shared_data  {
 	uint32_t param_id;
 	uint32_t param_size;
@@ -581,6 +663,14 @@ struct param_id_tdm_lane_cfg {
 	uint16_t reserved;
 } __packed;
 
+#define PARAM_ID_HW_INTF_CLK_CFG		0x0800113C
+struct param_id_hw_intf_clk_cfg {
+	uint32_t clock_id;
+	uint32_t clock_freq;
+	uint32_t clock_attri;
+	uint32_t clock_root;
+} __packed;
+
 #define PORT_ID_I2S_INPUT		2
 #define PORT_ID_I2S_OUPUT		1
 #define I2S_STACK_SIZE			2048
@@ -683,6 +773,7 @@ struct apm_cont_prop_id_parent_container  {
 } __packed;
 
 #define APM_CONTAINER_PROP_ID_HEAP_ID			0x08001174
+#define APM_CONTAINER_PROP_ID_PEER_HEAP_ID		0x0800124D
 #define APM_CONT_HEAP_DEFAULT				0x1
 #define APM_CONT_HEAP_LOW_POWER				0x2
 
@@ -999,6 +1090,8 @@ struct audioreach_module {
 	uint32_t ch_fmt;
 	uint32_t rate;
 	uint32_t bit_depth;
+	uint32_t bits_per_sample;
+	uint32_t q_factor;
 
 	/* I2S module */
 	uint32_t hw_interface_idx;
@@ -1011,6 +1104,7 @@ struct audioreach_module {
 	/* Audio IF module (TDM/PCM/I2S) */
 	u32 slot_mask;
 	u32 active_lane_mask;
+	u32 hw_intf_clk_attri;
 	u32 frame_sync_rate;
 	u16 qaif_type;
 	u16 sync_src;
@@ -1041,7 +1135,24 @@ struct audioreach_module {
 	struct audioreach_container *container;
 	struct snd_soc_dapm_widget *widget;
 	struct audioreach_module_priv_data *data;
+	/* Non-zero when the topology data of the module was rejected: no graph holding it opens */
+	int tplg_error;
+	/*
+	 * Parameters a module parameter control set, sent after the topology's
+	 * configuration whenever a graph holding the module opens. Under the
+	 * APM's lock.
+	 */
+	struct audioreach_kept_params *kept;
 };
+
+/* A parameter list of one module instance, each parameter padded to 8 bytes */
+struct audioreach_kept_params {
+	size_t len;
+	u8 data[] __aligned(8);
+};
+
+/* The most parameter bytes kept for one module */
+#define AR_KEPT_PARAMS_MAX	SZ_64K
 
 struct audioreach_module_config {
 	int	direction;
@@ -1084,6 +1195,10 @@ void audioreach_graph_free_buf(struct q6apm_graph *graph);
 int audioreach_send_cmd_sync(struct device *dev, gpr_device_t *gdev, struct gpr_ibasic_rsp_result_t *result,
 			     struct mutex *cmd_lock, gpr_port_t *port, wait_queue_head_t *cmd_wait,
 			     const struct gpr_pkt *pkt, uint32_t rsp_opcode);
+int audioreach_send_cmd_sync_status(struct device *dev, gpr_device_t *gdev,
+				    struct gpr_ibasic_rsp_result_t *result, struct mutex *cmd_lock,
+				    gpr_port_t *port, wait_queue_head_t *cmd_wait,
+				    const struct gpr_pkt *pkt, u32 rsp_opcode, u32 *dsp_status);
 int audioreach_graph_send_cmd_sync(struct q6apm_graph *graph, const struct gpr_pkt *pkt,
 				   uint32_t rsp_opcode);
 int audioreach_voice_set_vsid(struct q6apm_graph *graph, u32 vsid);
@@ -1096,6 +1211,9 @@ int audioreach_set_media_format(struct q6apm_graph *graph,
 int audioreach_shared_memory_send_eos(struct q6apm_graph *graph);
 int audioreach_gain_set_vol_ctrl(struct q6apm *apm,
 				 const struct audioreach_module *module, int vol);
+int audioreach_check_param_list(const void *buf, size_t len, u32 iid);
+struct audioreach_kept_params *audioreach_merge_params(const struct audioreach_kept_params *kept,
+						       const void *params, size_t len);
 int audioreach_send_u32_param(struct q6apm_graph *graph,
 			      const struct audioreach_module *module,
 			      uint32_t param_id, uint32_t param_val);
@@ -1107,4 +1225,9 @@ int audioreach_setup_push_pull(struct q6apm_graph *graph, phys_addr_t bphys,
 int audioreach_map_memory_position_buffer(struct q6apm_graph *graph, unsigned int dir);
 
 int audioreach_shmem_register_event(struct q6apm_graph *graph, int bytes, int num_levels);
+int audioreach_register_module_event(struct q6apm_graph *graph, u32 module_iid,
+				     u32 event_id, bool is_register,
+				     const void *cfg, size_t cfg_size);
+int audioreach_set_silence_detection(struct q6apm_graph *graph, u32 module_iid,
+				     bool enable, u32 duration_ms);
 #endif /* __AUDIOREACH_H__ */

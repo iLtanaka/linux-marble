@@ -100,6 +100,19 @@ static void ath11k_init_wmi_config_qca6390(struct ath11k_base *ab,
 	config->num_wow_filters = 0x16;
 	config->num_keep_alive_pattern = 0;
 	config->flag1 |= WMI_RSRC_CFG_FLAG1_BSS_CHANNEL_INFO_64;
+
+	if (ab->hw_rev == ATH11K_HW_WCN6855_HW11) {
+		config->num_offload_peers = 0;
+		config->num_offload_reorder_buffs = 0;
+		config->roam_offload_max_vdev = 0;
+		config->roam_offload_max_ap_profiles = 0;
+		config->gtk_offload_max_vdev = 0;
+		config->beacon_tx_offload_max_vdev = 0;
+		config->num_tdls_vdevs = 0;
+		config->num_tdls_conn_table_entries = 0;
+		config->tx_dbg_log_size = 0;
+		config->num_msdu_desc = 0x200;
+	}
 }
 
 static void ath11k_hw_ipq8074_reo_setup(struct ath11k_base *ab)

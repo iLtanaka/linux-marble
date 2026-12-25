@@ -18,6 +18,7 @@ properties:
           - asahi-kasei,ak09911
           - asahi-kasei,ak09912
           - asahi-kasei,ak09916
+          - asahi-kasei,ak09919
       - items:
           # ak09918 is register compatible with ak09912.
           - const: asahi-kasei,ak09918

@@ -27,11 +27,13 @@
 
 #define DSI_START			0x000
 #define  DSI_START_START		BIT(0)
+#define  DSI_START_VM_CMD		BIT(16)
 #define DSI_INTSTA			0x00c
 #define  DSI_INT_LPRX_RD_RDY		BIT(0)
 #define  DSI_INT_CMD_DONE		BIT(1)
 #define  DSI_INT_TE_RDY			BIT(2)
 #define  DSI_INT_FRAME_DONE		BIT(4)
+#define  DSI_INT_VM_CMD_DONE		BIT(5)
 #define  DSI_BUSY			BIT(31)
 #define DSI_INTEN			0x008
 #define DSI_CON_CTRL			0x010
@@ -100,7 +102,13 @@
 #define  DSI_MM_RST_SEL			BIT(10)
 #define DSI_VM_CMD_CON			0x200
 #define  DSI_VM_CMD_EN			BIT(0)
+#define  DSI_VM_LONG_PACKET		BIT(1)
 #define  DSI_TS_VFP_EN			BIT(5)
+#define DSI_VM_CMD_DATA0		0x134
+#define DSI_VM_CMD_DATA10		0x180
+#define DSI_VM_CMD_DATA20		0x1a0
+#define DSI_VM_CMD_DATA30		0x1b0
+#define DSI_VM_CMD_MAX_BYTES		64
 #define DSI_BUF_CON0			0x400
 #define  DSI_BUF_EN			BIT(0)
 #define DSI_BUF_CON1			0x404
@@ -189,6 +197,11 @@ bool dpu_dsi_idle(struct dpu *dpu)
 	return !(readl(dpu->dsi[MASTER] + DSI_INTSTA) & DSI_BUSY);
 }
 
+bool dpu_dsi_te_pending(struct dpu *dpu)
+{
+	return !!(readl(dpu->dsi[MASTER] + DSI_INTSTA) & DSI_INT_TE_RDY);
+}
+
 void dpu_dsi_cmd_trigger(struct dpu *dpu)
 {
 	void __iomem *dsi = dpu->dsi[MASTER];
@@ -238,6 +251,12 @@ bool dpu_dsi_te_rdy(u32 status)
 bool dpu_dsi_frame_done(u32 status)
 {
 	return status & DSI_INT_FRAME_DONE;
+}
+
+bool dpu_dsi_in_video_mode(struct dpu *dpu)
+{
+	return FIELD_GET(DSI_MODE, readl(dpu->dsi[MASTER] + DSI_MODE_CTRL)) !=
+	       DSI_MODE_CMD;
 }
 
 /* Stop the video stream at the end of its frame; the links stay in LP. */
@@ -463,6 +482,20 @@ void dpu_dsi_config(struct dpu *dpu, const struct drm_display_mode *mode)
 	}
 }
 
+void dpu_dsi_set_vfp(struct dpu *dpu, const struct drm_display_mode *mode)
+{
+	unsigned int link;
+
+	for (link = 0; link < dpu->soc->num_pipes; link++) {
+		void __iomem *dsi = dpu->dsi[link];
+
+		writel(mode->vsync_end - mode->vsync_start, dsi + DSI_VSA_NL);
+		writel(mode->vtotal - mode->vsync_end, dsi + DSI_VBP_NL);
+		writel(mode->vsync_start - mode->vdisplay, dsi + DSI_VFP_NL);
+		writel(mode->vdisplay, dsi + DSI_VACT_NL);
+	}
+}
+
 static void dsi_queue(struct dpu *dpu, void __iomem *dsi,
 		      const struct mipi_dsi_packet *packet, u32 type)
 {
@@ -482,7 +515,7 @@ static void dsi_queue(struct dpu *dpu, void __iomem *dsi,
 		writel(word, dsi + DSI_CMDQ(dpu, words++));
 	}
 
-	if (dpu->soc->cmd_mode)
+	if (dpu->soc->unified_dispsys)
 		writel(FIELD_PREP(DSI_CMDQ_SIZE_SIZE, words),
 		       dsi + DSI_CMDQ_SIZE);
 	else
@@ -510,7 +543,7 @@ static int dsi_send(struct dpu *dpu, const struct mipi_dsi_msg *msg,
 		ret = dsi_wait_idle(dpu, link);
 		if (ret)
 			return ret;
-		if (dpu->soc->cmd_mode)
+		if (dpu->soc->unified_dispsys)
 			writel(~(u32)(DSI_INT_CMD_DONE | DSI_INT_LPRX_RD_RDY),
 			       dpu->dsi[link] + DSI_INTSTA);
 		else
@@ -559,7 +592,7 @@ static ssize_t dsi_read(struct dpu *dpu, const struct mipi_dsi_msg *msg)
 
 	for (i = 0; i < ARRAY_SIZE(rx) / 4; i++)
 		put_unaligned_le32(readl(dsi + DSI_RX_DATA(i)), rx + 4 * i);
-	if (dpu->soc->cmd_mode)
+	if (dpu->soc->unified_dispsys)
 		writel(~(u32)DSI_INT_LPRX_RD_RDY, dsi + DSI_INTSTA);
 	else
 		dsi_update_bits(dsi, DSI_INTSTA, DSI_INT_LPRX_RD_RDY, 0);
@@ -597,6 +630,69 @@ out:
 	return ret;
 }
 
+/*
+ * Inject one write packet into the vertical front porch while the video
+ * stream keeps running.
+ */
+static ssize_t dsi_vm_send(struct dpu *dpu, const struct mipi_dsi_msg *msg)
+{
+	static const unsigned int data_bank[] = {
+		DSI_VM_CMD_DATA0,
+		DSI_VM_CMD_DATA10,
+		DSI_VM_CMD_DATA20,
+		DSI_VM_CMD_DATA30,
+	};
+	void __iomem *dsi = dpu->dsi[MASTER];
+	const u8 *tx = msg->tx_buf;
+	u32 con, status;
+	unsigned int i;
+	int ret;
+
+	if (!msg->tx_len || msg->tx_len > DSI_VM_CMD_MAX_BYTES)
+		return -EMSGSIZE;
+
+	mutex_lock(&dpu->dsi_xfer_lock);
+
+	if (msg->tx_len > 2) {
+		for (i = 0; i < msg->tx_len; i += 4) {
+			u32 word = 0;
+			unsigned int j;
+
+			for (j = 0; j < 4 && i + j < msg->tx_len; j++)
+				word |= (u32)tx[i + j] << (8 * j);
+			writel(word, dsi + data_bank[i / 16] + (i % 16));
+		}
+		con = ((u32)msg->tx_len << 16) | ((u32)msg->type << 8) |
+		      DSI_VM_LONG_PACKET;
+	} else if (msg->tx_len == 2) {
+		con = ((u32)tx[1] << 24) | ((u32)tx[0] << 16) |
+		      ((u32)msg->type << 8);
+	} else {
+		con = ((u32)tx[0] << 16) | ((u32)msg->type << 8);
+	}
+
+	con |= DSI_VM_CMD_EN | DSI_TS_VFP_EN;
+	writel(con, dsi + dpu->soc->vm_cmd_offset);
+
+	writel(~(u32)DSI_INT_VM_CMD_DONE, dsi + DSI_INTSTA);
+	dsi_update_bits(dsi, DSI_START, DSI_START_VM_CMD, 0);
+	dsi_update_bits(dsi, DSI_START, DSI_START_VM_CMD, DSI_START_VM_CMD);
+
+	ret = readl_poll_timeout(dsi + DSI_INTSTA, status,
+				 status & DSI_INT_VM_CMD_DONE, 100,
+				 DSI_IDLE_TIMEOUT_US);
+	writel(~(u32)DSI_INT_VM_CMD_DONE, dsi + DSI_INTSTA);
+
+	mutex_unlock(&dpu->dsi_xfer_lock);
+
+	if (ret) {
+		drm_err(&dpu->drm, "vm command timed out: %08x\n", status);
+		return ret;
+	}
+
+	return msg->tx_len;
+}
+
 static ssize_t dpu_dsi_transfer(struct mipi_dsi_host *host,
 				const struct mipi_dsi_msg *msg)
 {
@@ -604,20 +700,23 @@ static ssize_t dpu_dsi_transfer(struct mipi_dsi_host *host,
 	unsigned int link;
 	ssize_t ret;
 
-	/* Commands go out between frames only in command mode. */
-	if (FIELD_GET(DSI_MODE, readl(dpu->dsi[MASTER] + DSI_MODE_CTRL)) !=
-	    DSI_MODE_CMD)
+	/* Video-mode writes go out in VFP where the hardware supports it. */
+	if (dpu_dsi_in_video_mode(dpu)) {
+		if (!msg->rx_len && dpu->soc->vm_cmd_offset)
+			return dsi_vm_send(dpu, msg);
 		return -EBUSY;
+	}
 
-	if (dpu->soc->cmd_mode) {
+	if (dpu->cmd_mode) {
 		unsigned long flags;
 
 		mutex_lock(&dpu->dsi_xfer_lock);
 		spin_lock_irqsave(&dpu->drm.event_lock, flags);
 		dpu->dsi_xfer_busy = true;
-		while (dpu->armed) {
+		while (dpu->transmitting) {
 			spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
-			if (!wait_event_timeout(dpu->applied, !dpu->armed,
+			if (!wait_event_timeout(dpu->applied,
+						!dpu->transmitting,
 						msecs_to_jiffies(100))) {
 				spin_lock_irqsave(&dpu->drm.event_lock, flags);
 				break;
@@ -639,7 +738,7 @@ static ssize_t dpu_dsi_transfer(struct mipi_dsi_host *host,
 			ret = msg->tx_len;
 	}
 
-	if (dpu->soc->cmd_mode) {
+	if (dpu->cmd_mode) {
 		unsigned long flags;
 
 		dsi_cmd_restore(dpu);

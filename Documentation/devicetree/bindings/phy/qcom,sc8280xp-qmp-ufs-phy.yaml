@@ -26,6 +26,10 @@ properties:
           - const: qcom,sm6115-qmp-ufs-phy
       - items:
           - enum:
+              - qcom,sm6225-qmp-ufs-phy
+          - const: qcom,sm8150-qmp-ufs-phy
+      - items:
+          - enum:
               - qcom,x1e80100-qmp-ufs-phy
           - const: qcom,sm8550-qmp-ufs-phy
       - items:

@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/oneplus,sensor-devinfo.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: OPPO/OnePlus SLPI Sensor Device Info
+
+maintainers:
+  - LuCiLuna <63727521+LuCiLuna@users.noreply.github.com>
+
+description:
+  Board sensor inventory and tuning passed via Qualcomm SMEM item 130 to
+  the OnePlus sensor drivers running on the SLPI DSP.
+
+properties:
+  compatible:
+    const: oneplus,sensor-devinfo
+
+  als-row-coe:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Ambient light sensor calibration coefficient.
+
+patternProperties:
+  "^(gsensor|msensor|lsensor|psensor|bsensor|ssensor|sdsensor|cctrsensor)-[0-9]+$":
+    type: object
+    additionalProperties: false
+    properties:
+      sensor-name:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      sensor-direction:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      sensor-index:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      sensor-type:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      bus-number:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      irq-number:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      parameter-number:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      soft-mag-parameter:
+        $ref: /schemas/types.yaml#/definitions/uint32-array
+      sensor-reg:
+        $ref: /schemas/types.yaml#/definitions/uint32-array
+      als-type:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      is-unit-device:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      is-als-dri:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      als-factor:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      is-als-initialed:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      als-buffer-length:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      ps-type:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      ps-saturation:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      is-need-close-pd:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      publish-sensors:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      is-ch-dri:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      timer-size:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      fac-cali-sensor:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      para-matrix:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      use-sois:
+        $ref: /schemas/types.yaml#/definitions/uint32
+    required:
+      - sensor-name
+      - sensor-index
+      - sensor-type
+
+  "^(pickup-detect|free-fall|lux-aod|fp-display)$":
+    type: object
+    additionalProperties: false
+    properties:
+      sensor-type:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      is-virtual-sensor:
+        type: boolean
+      is-need-prox:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      prox-type:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      thrd-low:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      thrd-high:
+        $ref: /schemas/types.yaml#/definitions/uint32
+      als-type:
+        $ref: /schemas/types.yaml#/definitions/uint32
+    required:
+      - sensor-type
+      - is-virtual-sensor
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    oplus-sensor {
+        compatible = "oneplus,sensor-devinfo";
+        als-row-coe = <1000>;
+
+        gsensor-0 {
+            sensor-name = <2>;
+            sensor-direction = <0>;
+            sensor-index = <0>;
+            sensor-type = <0>;
+        };
+    };
+...

@@ -1,0 +1,5 @@
+# ASUS Zenfone 9
+name='ASUS Zenfone 9'
+vendor=qcom
+soc=sm8475
+boot=android-gki

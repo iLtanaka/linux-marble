@@ -632,12 +632,12 @@ static int pogo_register_touchpad(struct pogo_kbd *pk)
 
 	input->phys = "pogo/input1";
 	input_set_capability(input, EV_KEY, BTN_LEFT);
-	input_set_capability(input, EV_KEY, BTN_RIGHT);
 	input_set_abs_params(input, ABS_MT_POSITION_X, 0, pk->tp_max[0], 0, 0);
 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, pk->tp_max[1], 0, 0);
 	input_abs_set_res(input, ABS_MT_POSITION_X, pk->tp_res[0]);
 	input_abs_set_res(input, ABS_MT_POSITION_Y, pk->tp_res[1]);
 	__set_bit(INPUT_PROP_POINTER, input->propbit);
+	__set_bit(INPUT_PROP_BUTTONPAD, input->propbit);
 
 	ret = input_mt_init_slots(input, POGO_FINGERS, INPUT_MT_POINTER);
 	if (ret)
@@ -680,7 +680,6 @@ static void pogo_release_all(struct pogo_kbd *pk)
 		}
 		input_mt_sync_frame(pk->tp);
 		input_report_key(pk->tp, BTN_LEFT, 0);
-		input_report_key(pk->tp, BTN_RIGHT, 0);
 		input_sync(pk->tp);
 	}
 	pk->fingers = 0;
@@ -1140,8 +1139,7 @@ static void pogo_report_touchpad(struct pogo_kbd *pk, const u8 *d, u8 len)
 	}
 
 	input_mt_sync_frame(input);
-	input_report_key(input, BTN_LEFT, d[len - 1] & BIT(0));
-	input_report_key(input, BTN_RIGHT, d[len - 1] & BIT(1));
+	input_report_key(input, BTN_LEFT, d[len - 1] & (BIT(0) | BIT(1)));
 	input_sync(input);
 }
 

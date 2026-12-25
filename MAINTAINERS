@@ -8445,6 +8445,12 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/display/panel/raydium,rm67191.yaml
 F:	drivers/gpu/drm/panel/panel-raydium-rm67191.c
 
+DRM DRIVER FOR SAMSUNG AMS592YP01 PANELS
+M:	Martin Farias <dev@farias.me>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/samsung,ams592yp01.yaml
+F:	drivers/gpu/drm/panel/panel-samsung-ams592yp01.c
+
 DRM DRIVER FOR SAMSUNG DB7430 PANELS
 M:	Linus Walleij <linusw@kernel.org>
 S:	Maintained
@@ -18768,6 +18774,12 @@ F:	rust/kernel/pid_namespace.rs
 F:	kernel/pid_namespace.c
 F:	tools/testing/selftests/pid_namespace/
 
+NANOSIC WN8030 KEYBOARD BRIDGE DRIVER
+M:	Erwin <yzddmr7@gmail.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/input/nanosic,wn8030.yaml
+F:	drivers/hid/hid-nanosic.c
+
 NATIONAL INSTRUMENTS SERIAL DRIVER
 M:	Chaitanya Vadrevu <chaitanya.vadrevu@emerson.com>
 L:	linux-serial@vger.kernel.org
@@ -19538,6 +19550,14 @@ F:	drivers/nubus/
 F:	include/linux/nubus.h
 F:	include/uapi/linux/nubus.h
 
+NUVOLTA NU1669 WIRELESS POWER DRIVER
+M:	taygoth <taygoth@gmail.com>
+L:	linux-pm@vger.kernel.org
+S:	Maintained
+F:	Documentation/ABI/testing/sysfs-class-power-nu1669
+F:	Documentation/devicetree/bindings/power/supply/nuvolta,nu1669.yaml
+F:	drivers/power/supply/nu1669-charger.c
+
 NUVOTON NCT6694 MFD DRIVER
 M:	Ming Yu <tmyu0@nuvoton.com>
 S:	Supported
@@ -19832,6 +19852,13 @@ T:	git git://git.armlinux.org.uk/~rmk/linux-arm.git drm-tda998x-fixes
 F:	drivers/gpu/drm/bridge/tda998x_drv.c
 F:	include/dt-bindings/display/tda998x.h
 K:	"nxp,tda998x"
+
+NXP TFA9865 AMPLIFIER DRIVER
+M:	Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+L:	linux-sound@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/sound/nxp,tfa9865.yaml
+F:	sound/soc/codecs/tfa9865.c
 
 NXP TFA9879 DRIVER
 M:	Peter Rosin <peda@lysator.liu.se>
@@ -20414,6 +20441,26 @@ L:	linux-mtd@lists.infradead.org
 S:	Maintained
 F:	drivers/mtd/nand/onenand/
 F:	include/linux/mtd/onenand*.h
+
+ONEPLUS 9 DISPLAY PANEL
+L:	dri-devel@lists.freedesktop.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/display/panel/samsung,amb655x.yaml
+F:	drivers/gpu/drm/panel/panel-samsung-amb655x.c
+
+ONEPLUS ALERT SLIDER DRIVER
+L:	linux-input@vger.kernel.org
+S:	Odd Fixes
+F:	Documentation/devicetree/bindings/input/oneplus,alert-slider.yaml
+F:	drivers/input/misc/oneplus-alert-slider.c
+
+ONEPLUS 9 PLATFORM SUPPORT
+L:	devicetree@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Odd Fixes
+F:	arch/arm64/boot/dts/qcom/sm8350-oneplus-lemonade.dts
+F:	arch/arm64/configs/sm8350.config
+F:	devices/lemonade/
 
 ONEXPLAYER HID DRIVER
 M:	Derek J. Clark <derekjohn.clark@gmail.com>
@@ -22413,6 +22460,16 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git
 F:	Documentation/devicetree/bindings/clock/qcom,*
+F:	drivers/soc/qcom/oplus-sensor-devinfo.c
+F:	Documentation/devicetree/bindings/soc/qcom/oneplus,sensor-devinfo.yaml
+F:	drivers/media/i2c/imx789.c
+F:	Documentation/devicetree/bindings/media/i2c/sony,imx471.yaml
+F:	Documentation/devicetree/bindings/media/i2c/sony,imx789.yaml
+F:	Documentation/devicetree/bindings/media/qcom,sm8350-camss.yaml
+F:	drivers/clk/qcom/camcc-sm8350.c
+F:	Documentation/devicetree/bindings/clock/qcom,sm8350-camcc.yaml
+F:	include/dt-bindings/clock/qcom,sm8350-camcc.h
+F:	include/dt-bindings/clock/qcom,sm8350-lpassaudiocc.h
 F:	drivers/clk/qcom/
 F:	include/dt-bindings/clock/qcom,*
 
@@ -24473,6 +24530,13 @@ T:	git git://linuxtv.org/media_tree.git
 F:	Documentation/devicetree/bindings/media/i2c/samsung,s5kjn1.yaml
 F:	drivers/media/i2c/s5kjn1.c
 
+SAMSUNG S5KJN5 CAMERA DRIVER
+M:	Wenmeng Liu <wenmeng.liu@oss.qualcomm.com>
+L:	linux-media@vger.kernel.org
+S:	Supported
+F:	Documentation/devicetree/bindings/media/i2c/samsung,s5kjn5.yaml
+F:	drivers/media/i2c/s5kjn5.c
+
 SAMSUNG S5P Security SubSystem (SSS) DRIVER
 M:	Krzysztof Kozlowski <krzk@kernel.org>
 M:	Vladimir Zapolskiy <vz@mleia.com>
@@ -25656,6 +25720,20 @@ L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/i2c/sony,imx678.yaml
 F:	drivers/media/i2c/imx678.c
+
+SONY IMX709 SENSOR DRIVER
+M:	taygoth <taygoth@gmail.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/media/i2c/sony,imx709.yaml
+F:	drivers/media/i2c/imx709.c
+
+SONY IMX906 SENSOR DRIVER
+M:	taygoth <taygoth@gmail.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/media/i2c/sony,imx906.yaml
+F:	drivers/media/i2c/imx906.c
 
 SONY MEMORYSTICK SUBSYSTEM
 M:	Maxim Levitsky <maximlevitsky@gmail.com>
@@ -29946,6 +30024,13 @@ F:	Documentation/filesystems/xfs/*
 F:	fs/xfs/
 F:	include/uapi/linux/dqblk_xfs.h
 F:	include/uapi/linux/fsmap.h
+
+XIAOMI PAD 6 PRO (LIUQIN) PLATFORM SUPPORT
+L:	devicetree@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Odd Fixes
+F:	arch/arm64/boot/dts/qcom/sm8475-xiaomi-liuqin.dts
+F:	devices/liuqin/
 
 XILINX AMS DRIVER
 M:	Sai Krishna Potthuri <sai.krishna.potthuri@amd.com>

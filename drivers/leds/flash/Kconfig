@@ -125,6 +125,16 @@ config LEDS_S2M_FLASH
 	  dedicated for every physical LED. The LEDs can be controlled in flash
 	  and torch modes.
 
+config LEDS_OCP81373
+	tristate "LED support for the OCP81373/AW36514 torch"
+	depends on I2C && OF
+	depends on GPIOLIB
+	select REGMAP_I2C
+	help
+	  Torch support for the Orient-Chip OCP81373 and Awinic AW36514
+	  LED flash drivers (LM3644 register layout), as on the Motorola
+	  Moto G42.
+
 config LEDS_SGM3140
 	tristate "LED support for the SGM3140"
 	depends on V4L2_FLASH_LED_CLASS || !V4L2_FLASH_LED_CLASS

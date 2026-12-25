@@ -16,6 +16,7 @@
 #include <linux/platform_device.h>
 #include <linux/mfd/samsung/core.h>
 #include <linux/mfd/samsung/rtc.h>
+#include <linux/mfd/samsung/s2mpg12.h>
 #include <linux/mfd/samsung/s2mps14.h>
 
 /*
@@ -253,6 +254,11 @@ static int s5m_check_pending_alarm_interrupt(struct s5m_rtc_info *info,
 		ret = regmap_read(info->regmap, S5M_RTC_STATUS, &val);
 		val &= S5M_ALARM0_STATUS;
 		break;
+	case S2MPG12:
+		ret = regmap_read(info->s5m87xx->regmap_pmic, S2MPG12_PMIC_STATUS2,
+				  &val);
+		val &= S2MPG12_STATUS2_RTCA0E;
+		break;
 	case S2MPG10:
 	case S2MPS15X:
 	case S2MPS14X:
@@ -302,6 +308,7 @@ static int s5m8767_rtc_set_alarm_reg(struct s5m_rtc_info *info)
 		udr_mask |= S5M_RTC_TIME_EN_MASK;
 		break;
 	case S2MPG10:
+	case S2MPG12:
 	case S2MPS15X:
 	case S2MPS14X:
 	case S2MPS13X:
@@ -353,6 +360,7 @@ static int s5m_rtc_read_time(struct device *dev, struct rtc_time *tm)
 	switch (info->device_type) {
 	case S5M8767X:
 	case S2MPG10:
+	case S2MPG12:
 	case S2MPS15X:
 	case S2MPS14X:
 	case S2MPS13X:
@@ -377,6 +385,7 @@ static int s5m_rtc_set_time(struct device *dev, struct rtc_time *tm)
 	switch (info->device_type) {
 	case S5M8767X:
 	case S2MPG10:
+	case S2MPG12:
 	case S2MPS15X:
 	case S2MPS14X:
 	case S2MPS13X:
@@ -415,6 +424,7 @@ static int s5m_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 	switch (info->device_type) {
 	case S5M8767X:
 	case S2MPG10:
+	case S2MPG12:
 	case S2MPS15X:
 	case S2MPS14X:
 	case S2MPS13X:
@@ -454,6 +464,7 @@ static int s5m_rtc_stop_alarm(struct s5m_rtc_info *info)
 	switch (info->device_type) {
 	case S5M8767X:
 	case S2MPG10:
+	case S2MPG12:
 	case S2MPS15X:
 	case S2MPS14X:
 	case S2MPS13X:
@@ -493,6 +504,7 @@ static int s5m_rtc_start_alarm(struct s5m_rtc_info *info)
 	switch (info->device_type) {
 	case S5M8767X:
 	case S2MPG10:
+	case S2MPG12:
 	case S2MPS15X:
 	case S2MPS14X:
 	case S2MPS13X:
@@ -531,6 +543,7 @@ static int s5m_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 	switch (info->device_type) {
 	case S5M8767X:
 	case S2MPG10:
+	case S2MPG12:
 	case S2MPS15X:
 	case S2MPS14X:
 	case S2MPS13X:
@@ -612,6 +625,7 @@ static int s5m8767_rtc_init_reg(struct s5m_rtc_info *info)
 		break;
 
 	case S2MPG10:
+	case S2MPG12:
 	case S2MPS15X:
 	case S2MPS14X:
 	case S2MPS13X:
@@ -659,6 +673,30 @@ static int s5m_rtc_restart_s2mpg10(struct sys_off_data *data)
 			       | S2MPG10_WTSR_WTSRT | S2MPG10_WTSR_WTSR_EN));
 
 	return ret ? NOTIFY_BAD : NOTIFY_DONE;
+}
+
+/*
+ * Disarm WTSR/SMPL on power-off so the PMIC does not restart the AP.
+ */
+static void s5m_rtc_shutdown(struct platform_device *pdev)
+{
+	struct s5m_rtc_info *info = platform_get_drvdata(pdev);
+	int ret;
+
+	if (info->device_type != S2MPG12)
+		return;
+
+	if (system_state != SYSTEM_POWER_OFF && system_state != SYSTEM_HALT)
+		return;
+
+	ret = regmap_clear_bits(info->regmap, S2MPG10_RTC_SMPL,
+				S2MPG10_SMPL_EN);
+	if (!ret)
+		ret = regmap_clear_bits(info->regmap, S2MPG10_RTC_WTSR,
+					S2MPG10_WTSR_COLDRST |
+					S2MPG10_WTSR_WTSR_EN);
+	if (ret)
+		dev_err(info->dev, "failed to disarm WTSR/SMPL: %d\n", ret);
 }
 
 static int s5m_rtc_probe(struct platform_device *pdev)
@@ -712,7 +750,7 @@ static int s5m_rtc_probe(struct platform_device *pdev)
 		if (IS_ERR(info->regmap))
 			return dev_err_probe(&pdev->dev, PTR_ERR(info->regmap),
 					     "Failed to allocate regmap\n");
-	} else if (device_type == S2MPG10) {
+	} else if (device_type == S2MPG10 || device_type == S2MPG12) {
 		info->regs = &s2mpg10_rtc_regs;
 	} else {
 		return dev_err_probe(&pdev->dev, -ENODEV,
@@ -809,6 +847,7 @@ static SIMPLE_DEV_PM_OPS(s5m_rtc_pm_ops, s5m_rtc_suspend, s5m_rtc_resume);
 static const struct platform_device_id s5m_rtc_id[] = {
 	{ .name = "s5m-rtc",     .driver_data = S5M8767X },
 	{ .name = "s2mpg10-rtc", .driver_data = S2MPG10 },
+	{ .name = "s2mpg12-rtc", .driver_data = S2MPG12 },
 	{ .name = "s2mps13-rtc", .driver_data = S2MPS13X },
 	{ .name = "s2mps14-rtc", .driver_data = S2MPS14X },
 	{ .name = "s2mps15-rtc", .driver_data = S2MPS15X },
@@ -822,6 +861,7 @@ static struct platform_driver s5m_rtc_driver = {
 		.pm	= &s5m_rtc_pm_ops,
 	},
 	.probe		= s5m_rtc_probe,
+	.shutdown	= s5m_rtc_shutdown,
 	.id_table	= s5m_rtc_id,
 };
 

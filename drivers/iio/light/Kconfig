@@ -367,6 +367,17 @@ config JSA1212
 	  To compile this driver as a module, choose M here:
 	  the module will be called jsa1212.
 
+config ROHM_BU27030
+	tristate "ROHM BU27030NUC ambient light sensor"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y here if you want to build support for the ROHM BU27030NUC
+	  digital 16-bit ambient light sensor over I2C.
+
+	  To compile this driver as a module, choose M here:
+	  the module will be called rohm-bu27030.
+
 config ROHM_BU27034
 	tristate "ROHM BU27034 ambient light sensor"
 	depends on I2C

@@ -12,6 +12,7 @@
 struct qcom_ice;
 
 int qcom_ice_enable(struct qcom_ice *ice);
+int qcom_ice_scale_clk(struct qcom_ice *ice, unsigned long freq);
 int qcom_ice_resume(struct qcom_ice *ice);
 int qcom_ice_suspend(struct qcom_ice *ice);
 int qcom_ice_program_key(struct qcom_ice *ice, unsigned int slot,

@@ -9,6 +9,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mt65xx.h>
+#include <dt-bindings/usb/pd.h>
 #include "mt6897.dtsi"
 #include "mt6363.dtsi"
 #include "mt6368.dtsi"
@@ -30,13 +31,14 @@
 		#size-cells = <2>;
 		ranges;
 
-		bootargs = "console=tty0 fbcon=font:TER16x32 root=PARTUUID=0000004f-39c2-4488-9bb0-00cb43c9ccd4 rootfstype=ext4 rootwait rw init=/usr/lib/systemd/systemd panic=10 arm64.nomte clk_ignore_unused pd_ignore_unused";
+		bootargs = "rdinit=/init console=tty0 fbcon=font:TER16x32 panic=10 arm64.nomte clk_ignore_unused pd_ignore_unused mem_sleep_default=s2idle bootconfig";
 
 		fdt-handoff {
 			stock-compatible = "mediatek,MT6897";
 			stock-model = "MT8792";
 			/* Lenovo's bootloader passes this word on every boot. */
 			stock-bootargs = "lenovoraw_backup_size=0";
+			keep-initrd;
 		};
 
 		/* The bootloader's splash buffer; the panel runs in video mode. */
@@ -118,14 +120,58 @@
 			reg = <0 0x8d900000 0 0x1400000>;
 		};
 
-		/* Scanout buffers: the display reads physical memory. */
+		/* Beanpod iSEE TEE shared memory pool carved out by LK. */
+		security_tee_ree: memory@23bc00000 {
+			compatible = "mediatek,security_tee_ree";
+			reg = <0x2 0x3bc00000 0x0 0x2000000>;
+			no-map;
+		};
+
+		/* Scanout buffers: the display reads physical memory (dual-head + 4K DP). */
 		linux,cma {
 			compatible = "shared-dma-pool";
 			reusable;
-			size = <0 0x10000000>;
+			size = <0 0x20000000>;
 			linux,cma-default;
 		};
 	};
+
+	fingerprint {
+		compatible = "goodix,gf3626";
+		reset-gpios = <&pio 134 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&pio 8 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&mt6368_vfp>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fp_pins>;
+		wakeup-source;
+	};
+
+	sound {
+		compatible = "mediatek,mt6897-mt6368-sound";
+		model = "tb373fu-audio";
+		mediatek,platform = <&afe>;
+		mediatek,speaker-codecs = <&aw88395_0>, <&aw88395_1>,
+					  <&aw88395_2>, <&aw88395_3>;
+		mediatek,pmic-codec = <&mt6368_codec>;
+	};
+
+	i2c-sensor {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 172 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&pio 171 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		light-sensor@39 {
+			compatible = "ams,tcs3701";
+			reg = <0x39>;
+		};
+	};
+};
+
+&bluetooth {
+	status = "okay";
 };
 
 &consys {
@@ -139,7 +185,24 @@
 	status = "okay";
 };
 
+&dp_tx {
+	mediatek,vs-voter = <&mt6363 0x149a 0x20>;
+	mediatek,ps5170-i2c = <&i2c2>;
+	ps5170-enable-gpios = <&pio 16 GPIO_ACTIVE_HIGH>;
+	mediatek,ps5170-vs-voter = <&mt6363 0x189a 0x20>;
+	dptx,phy-params = <0x221c1814 0x24241e18 0x0000302a
+			   0x0e080400 0x000c0600 0x00000006>;
+	status = "okay";
+
+	port {
+		dp_tx_typec_ep: endpoint {
+			remote-endpoint = <&usb_c_dp>;
+		};
+	};
+};
+
 &dpu {
+	mediatek,dp-tx = <&dp_tx>;
 	status = "okay";
 
 	panel: panel@0 {
@@ -162,6 +225,13 @@
 	status = "okay";
 };
 
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins>;
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
 &i2c3 {
 	status = "okay";
 
@@ -179,15 +249,178 @@
 &i2c5 {
 	clock-frequency = <1000000>;
 	status = "okay";
+
+	mt6375: pmic@34 {
+		compatible = "mediatek,mt6375";
+		reg = <0x34>;
+		interrupt-parent = <&pio>;
+		interrupts = <7 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		mt6375_chg: charger {
+			compatible = "mediatek,mt6375-charger";
+			interrupts = <0>, <1>, <3>, <8>;
+			constant-charge-voltage-max-microvolt = <4500000>;
+			constant-charge-current-max-microamp = <3150000>;
+			input-current-limit-microamp = <3000000>;
+			charge-term-current-microamp = <350000>;
+			power-supplies = <&mt6375_tcpc>;
+		};
+
+		mt6375_tcpc: tcpc {
+			compatible = "mediatek,mt6375-tcpc";
+			interrupts = <120>;
+			otg-vbus-supply = <&upm6720_vbus>;
+
+			connector {
+				compatible = "usb-c-connector";
+				label = "USB-C";
+				power-role = "dual";
+				try-power-role = "sink";
+				data-role = "dual";
+				self-powered;
+				op-sink-microwatt = <5000000>;
+				pd-revision = /bits/ 8 <0x03 0x01 0x01 0x06>;
+				source-pdos = <PDO_FIXED(5000, 1000,
+							 PDO_FIXED_DUAL_ROLE |
+							 PDO_FIXED_USB_COMM |
+							 PDO_FIXED_DATA_SWAP)>;
+				sink-pdos = <PDO_FIXED(5000, 3000,
+						       PDO_FIXED_DUAL_ROLE |
+						       PDO_FIXED_USB_COMM |
+						       PDO_FIXED_DATA_SWAP)
+					     PDO_FIXED(9000, 3000, 0)
+					     PDO_FIXED(12000, 2500, 0)>;
+
+				altmodes {
+					displayport {
+						svid = /bits/ 16 <0xff01>;
+						vdo = <0x00001c46>;
+					};
+				};
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@1 {
+						reg = <1>;
+
+						usb_c_dp: endpoint {
+							remote-endpoint = <&dp_tx_typec_ep>;
+						};
+					};
+
+					port@2 {
+						reg = <2>;
+
+						usb_c_sbu: endpoint {
+							remote-endpoint = <&fsa4480_sbu_mux>;
+						};
+					};
+				};
+			};
+		};
+	};
 };
 
 &i2c7 {
 	clock-frequency = <400000>;
 	status = "okay";
 
+	typec-mux@43 {
+		compatible = "fcs,fsa4480";
+		reg = <0x43>;
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&usb_c_sbu>;
+			};
+		};
+	};
+
 	fuel-gauge@55 {
 		compatible = "mitsumi,mm8013";
 		reg = <0x55>;
+	};
+};
+
+&afe {
+	pinctrl-names = "off", "i2s4", "mtkaif", "all";
+	pinctrl-0 = <&aud_i2s4_pins_off>, <&aud_mtkaif_pins_off>;
+	pinctrl-1 = <&aud_i2s4_pins_on>, <&aud_mtkaif_pins_off>;
+	pinctrl-2 = <&aud_i2s4_pins_off>, <&aud_mtkaif_pins_on>;
+	pinctrl-3 = <&aud_i2s4_pins_on>, <&aud_mtkaif_pins_on>;
+	status = "okay";
+};
+
+&i2c6 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_pins>;
+	status = "okay";
+
+	aw88395_0: speaker-amp@34 {
+		compatible = "awinic,aw88395";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 78 GPIO_ACTIVE_HIGH>;
+		awinic,audio-channel = <0>;
+		sound-name-prefix = "Spk0";
+	};
+
+	aw88395_1: speaker-amp@35 {
+		compatible = "awinic,aw88395";
+		reg = <0x35>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 79 GPIO_ACTIVE_HIGH>;
+		awinic,audio-channel = <1>;
+		sound-name-prefix = "Spk1";
+	};
+
+	aw88395_2: speaker-amp@36 {
+		compatible = "awinic,aw88395";
+		reg = <0x36>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 80 GPIO_ACTIVE_HIGH>;
+		awinic,audio-channel = <2>;
+		sound-name-prefix = "Spk2";
+	};
+
+	aw88395_3: speaker-amp@37 {
+		compatible = "awinic,aw88395";
+		reg = <0x37>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 81 GPIO_ACTIVE_HIGH>;
+		awinic,audio-channel = <3>;
+		sound-name-prefix = "Spk3";
+	};
+};
+
+&i2c10 {
+	clock-frequency = <1000000>;
+	status = "okay";
+
+	/*
+	 * UPM6720 (BQ25980-compatible) 2:1 charge pump driving the USB-C VBUS
+	 * OVP pass FET (ACDRV1) in series with MT6375. Its POR default
+	 * VAC1/VAC2 OVP is 6.5 V, which cuts VBUS as soon as TCPM negotiates
+	 * 9 V / 12 V PD.
+	 */
+	charger@65 {
+		compatible = "ti,bq25980";
+		reg = <0x65>;
+		interrupt-parent = <&pio>;
+		interrupts = <10 IRQ_TYPE_EDGE_FALLING>;
+		ti,watchdog-timeout-ms = <0>;
+		ti,vac-ovp-microvolt = <14000000>;
+
+		upm6720_vbus: otg-vbus {
+			regulator-name = "upm6720-otg-vbus";
+		};
 	};
 };
 
@@ -261,16 +494,52 @@
 		regulator-max-microvolt = <1350000>;
 	};
 
+	vemc: vemc {
+		regulator-name = "vemc";
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
 	vrf_io18: vrf-io18 {
 		regulator-name = "vrf-io18";
 		regulator-min-microvolt = <1700000>;
 		regulator-max-microvolt = <1700000>;
 	};
+
+	vsram_apu: vsram-apu {
+		regulator-name = "vsram-apu";
+	};
+
+	vufs12: vufs12 {
+		regulator-name = "vufs12";
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	vufs18: vufs18 {
+		regulator-name = "vufs18";
+		regulator-boot-on;
+		regulator-always-on;
+	};
+};
+
+&mt6368_codec {
+	vaud18-supply = <&vaud18>;
+	mediatek,mt6685 = <&mt6685>;
+	status = "okay";
 };
 
 &mt6368_regulators {
 	vant18: vant18 {
 		regulator-name = "vant18";
+	};
+
+	vaud18: vaud18 {
+		regulator-name = "vaud18";
+	};
+
+	mt6368_vaux18: vaux18 {
+		regulator-name = "mt6368_vaux18";
 	};
 
 	vcn33_1: vcn33-1 {
@@ -280,9 +549,88 @@
 	vcn33_2: vcn33-2 {
 		regulator-name = "vcn33-2";
 	};
+
+	mt6368_vfp: vfp {
+		regulator-name = "mt6368_vfp";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+	};
+
+	vusb: vusb {
+		regulator-name = "vusb";
+		regulator-boot-on;
+		regulator-always-on;
+	};
 };
 
 &pio {
+	aud_i2s4_pins_on: aud-i2s4-pins-on {
+		pins {
+			pinmux = <PINMUX_GPIO4__FUNC_I2SIN4_LRCK>,
+				 <PINMUX_GPIO5__FUNC_I2SIN4_DATA0>,
+				 <PINMUX_GPIO62__FUNC_I2SOUT4_DATA0>,
+				 <PINMUX_GPIO65__FUNC_I2SIN4_BCK>;
+			drive-strength = <4>;
+		};
+	};
+
+	aud_i2s4_pins_off: aud-i2s4-pins-off {
+		pins {
+			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>,
+				 <PINMUX_GPIO5__FUNC_GPIO5>,
+				 <PINMUX_GPIO62__FUNC_GPIO62>,
+				 <PINMUX_GPIO65__FUNC_GPIO65>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_mtkaif_pins_on: aud-mtkaif-pins-on {
+		pins {
+			pinmux = <PINMUX_GPIO222__FUNC_AUD_CLK_MOSI>,
+				 <PINMUX_GPIO223__FUNC_AUD_SYNC_MOSI>,
+				 <PINMUX_GPIO224__FUNC_AUD_DAT_MOSI0>,
+				 <PINMUX_GPIO225__FUNC_AUD_DAT_MOSI1>,
+				 <PINMUX_GPIO229__FUNC_AUD_DAT_MISO0>,
+				 <PINMUX_GPIO230__FUNC_AUD_DAT_MISO1>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_mtkaif_pins_off: aud-mtkaif-pins-off {
+		pins {
+			pinmux = <PINMUX_GPIO222__FUNC_GPIO222>,
+				 <PINMUX_GPIO223__FUNC_GPIO223>,
+				 <PINMUX_GPIO224__FUNC_GPIO224>,
+				 <PINMUX_GPIO225__FUNC_GPIO225>,
+				 <PINMUX_GPIO229__FUNC_GPIO229>,
+				 <PINMUX_GPIO230__FUNC_GPIO230>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	fp_pins: fp-pins {
+		pins-spi {
+			pinmux = <PINMUX_GPIO50__FUNC_SPI1_CLK>,
+				 <PINMUX_GPIO51__FUNC_SPI1_CSB>,
+				 <PINMUX_GPIO52__FUNC_SPI1_MI>,
+				 <PINMUX_GPIO53__FUNC_SPI1_MO>;
+			drive-strength = <2>;
+		};
+
+		pins-irq {
+			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
+			bias-disable;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO134__FUNC_GPIO134>;
+			output-low;
+		};
+	};
+
 	spi2_pins: spi2-pins {
 		pins-bus {
 			pinmux = <(MTK_PIN_NO(11) | 1)>, /* SPI2_CLK */
@@ -290,6 +638,16 @@
 				 <(MTK_PIN_NO(13) | 1)>, /* SPI2_MI */
 				 <(MTK_PIN_NO(14) | 1)>; /* SPI2_MO */
 			drive-strength = <6>;
+		};
+	};
+
+	spi7_pins: spi7-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO54__FUNC_SPI7_B_CLK>,
+				 <PINMUX_GPIO55__FUNC_SPI7_B_CSB>,
+				 <PINMUX_GPIO56__FUNC_SPI7_B_MI>,
+				 <PINMUX_GPIO57__FUNC_SPI7_B_MO>;
+			drive-strength = <4>;
 		};
 	};
 };
@@ -309,12 +667,47 @@
 		irq-gpios = <&pio 9 GPIO_ACTIVE_HIGH>;
 		reset-gpios = <&pio 60 GPIO_ACTIVE_LOW>;
 		novatek,pen-support;
+		novatek,pen-max-pressure = <4095>;
+		novatek,pen-enable-cmd = [7b 01];
 		panel = <&panel>;
 		firmware-name = "novatek_ts_fw_tm.bin";
 		touchscreen-size-x = <18400>;
 		touchscreen-size-y = <29440>;
+		/* The 274 x 171 mm panel, in the controller's portrait axes. */
+		touchscreen-x-mm = <171>;
+		touchscreen-y-mm = <274>;
 		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
+	};
+};
+
+&spi7 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi7_pins>;
+	status = "okay";
+
+	imu@0 {
+		compatible = "invensense,icm42607p";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+	};
+};
+
+&spmi {
+	mt6685: pmic@9 {
+		compatible = "mediatek,mt6685";
+		reg = <0x9 SPMI_USID>;
+		interrupts = <9 0 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		mt6685_rtc: rtc@580 {
+			compatible = "mediatek,mt6685-rtc";
+			reg = <0x580>;
+			interrupts = <9 0 IRQ_TYPE_LEVEL_HIGH>;
+		};
 	};
 };
 

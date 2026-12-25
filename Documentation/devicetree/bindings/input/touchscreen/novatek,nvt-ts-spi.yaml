@@ -46,10 +46,29 @@ properties:
     type: boolean
     description: An active stylus is used with the panel.
 
+  novatek,nt36532:
+    type: boolean
+    description:
+      The controller is an NT36532 with a known memory map. It uses the fixed
+      NT36532 map instead of SPI chip detection when it is a panel follower,
+      and follows the panel enable/disable sequence used by the Xiaomi Pad 6
+      Pro (defer follower registration until probe resources exist, keep the
+      IRQ disabled until firmware is reloaded, and fail closed on resume).
+
   novatek,pen-max-pressure:
     $ref: /schemas/types.yaml#/definitions/uint32
     default: 16384
     description: The highest stylus pressure the firmware reports.
+
+  novatek,pen-enable-cmd:
+    $ref: /schemas/types.yaml#/definitions/uint8-array
+    minItems: 2
+    maxItems: 4
+    description: |
+      Raw host command that enables active stylus sensing when written to
+      the host command register. The last byte is cleared to 0 to disable
+      it before the display is turned off; the liuqin stock driver uses
+      0x7b 0x01. Overrides novatek,pen-type when present.
 
   novatek,pen-type:
     $ref: /schemas/types.yaml#/definitions/uint32
@@ -89,6 +108,7 @@ properties:
 
 dependencies:
   novatek,pen-max-pressure: [ 'novatek,pen-support' ]
+  novatek,pen-enable-cmd: [ 'novatek,pen-support' ]
   novatek,pen-type: [ 'novatek,pen-support' ]
   novatek,pen-opp: [ 'novatek,pen-type' ]
 

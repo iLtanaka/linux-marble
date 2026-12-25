@@ -461,10 +461,14 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 				if (tag_len < 1)
 					return -EINVAL;
 
-				/* Sleep enable mask
-				 * enabling deep sleep feature on controller.
+				/* Sleep enable mask: deep sleep on the
+				 * controller, unless the board's
+				 * controller cannot be woken from it.
 				 */
-				tlv_nvm->data[0] |= 0x01;
+				if (config->no_deep_sleep)
+					tlv_nvm->data[0] &= ~0x01;
+				else
+					tlv_nvm->data[0] |= 0x01;
 
 				break;
 			}
@@ -521,7 +525,8 @@ static int qca_tlv_send_segment(struct hci_dev *hdev, int seg_size,
 	}
 
 	if (skb->len != rlen) {
-		bt_dev_err(hdev, "QCA TLV response size mismatch");
+		bt_dev_err(hdev, "QCA TLV response size mismatch: %u, not %u: %*ph",
+			   skb->len, rlen, min_t(int, skb->len, 16), skb->data);
 		err = -EILSEQ;
 		goto out;
 	}
@@ -773,9 +778,12 @@ static void qca_get_nvm_name_by_board(char *fwname, size_t max_size,
 int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 		   enum qca_btsoc_type soc_type, struct qca_btsoc_version ver,
 		   const char *firmware_name, const char *rampatch_name,
-		   bool no_ibs)
+		   bool no_ibs, bool no_deep_sleep)
 {
-	struct qca_fw_config config = { .no_ibs = no_ibs };
+	struct qca_fw_config config = {
+		.no_ibs = no_ibs,
+		.no_deep_sleep = no_deep_sleep,
+	};
 	const char *variant = "";
 	int err;
 	u8 rom_ver = 0;

@@ -390,7 +390,11 @@
 				"TX SWR_INPUT0", "ADC1_OUTPUT",
 				"TX SWR_INPUT1", "ADC2_OUTPUT",
 				"TX SWR_INPUT2", "ADC3_OUTPUT",
-				"TX SWR_INPUT3", "ADC4_OUTPUT";
+				"TX SWR_INPUT3", "ADC4_OUTPUT",
+				"VA SWR_INPUT0", "ADC1_OUTPUT",
+				"VA SWR_INPUT1", "ADC2_OUTPUT",
+				"VA SWR_INPUT2", "ADC3_OUTPUT",
+				"VA SWR_INPUT3", "ADC4_OUTPUT";
 
 		/*
 		 * The six amplifiers share one TDM frame of 8 x 32-bit slots
@@ -446,6 +450,39 @@
 
 			cpu {
 				sound-dai = <&q6apmbedai RX_CODEC_DMA_RX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		va-dai-link {
+			link-name = "VA Capture";
+			qcom,lpi-capture;
+
+			codec {
+				sound-dai = <&wcd939x 1>, <&swr2 0>, <&lpass_vamacro 0>;
+			};
+
+			cpu {
+				sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		dp-dai-link {
+			link-name = "DisplayPort Playback";
+
+			codec {
+				sound-dai = <&mdss_dp0>;
+			};
+
+			cpu {
+				sound-dai = <&q6apmbedai DISPLAY_PORT_RX_0>;
 			};
 
 			platform {
@@ -1887,7 +1924,19 @@
 	};
 };
 
+&pmih0108_gpios {
+	charger_therm_default: charger-therm-default-state {
+		pins = "gpio6", "gpio12", "gpio15", "gpio16", "gpio18";
+		function = "normal";
+		bias-high-impedance;
+		bias-disable;
+	};
+};
+
 &pmk8550_vadc {
+	pinctrl-0 = <&charger_therm_default>;
+	pinctrl-names = "default";
+
 	channel@44 {
 		reg = <0x44>;
 		label = "xo_therm";

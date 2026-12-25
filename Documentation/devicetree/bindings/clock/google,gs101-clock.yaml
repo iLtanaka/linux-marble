@@ -36,6 +36,16 @@ properties:
       - google,gs101-cmu-misc
       - google,gs101-cmu-peric0
       - google,gs101-cmu-peric1
+      - google,gs201-cmu-top
+      - google,gs201-cmu-apm
+      - google,gs201-cmu-disp
+      - google,gs201-cmu-dpu
+      - google,gs201-cmu-hsi0
+      - google,gs201-cmu-hsi1
+      - google,gs201-cmu-hsi2
+      - google,gs201-cmu-misc
+      - google,gs201-cmu-peric0
+      - google,gs201-cmu-peric1
 
   clocks:
     minItems: 1
@@ -74,6 +84,8 @@ allOf:
             enum:
               - google,gs101-cmu-top
               - google,gs101-cmu-apm
+              - google,gs201-cmu-top
+              - google,gs201-cmu-apm
     then:
       properties:
         clocks:
@@ -88,7 +100,10 @@ allOf:
       properties:
         compatible:
           contains:
-            const: google,gs101-cmu-dpu
+            enum:
+              - google,gs101-cmu-dpu
+              - google,gs201-cmu-disp
+              - google,gs201-cmu-dpu
 
     then:
       properties:
@@ -106,7 +121,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: google,gs101-cmu-hsi0
+            enum:
+              - google,gs101-cmu-hsi0
+              - google,gs201-cmu-hsi0
 
     then:
       properties:
@@ -130,7 +147,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: google,gs101-cmu-hsi1
+            enum:
+              - google,gs101-cmu-hsi1
+              - google,gs201-cmu-hsi1
 
     then:
       properties:
@@ -152,6 +171,7 @@ allOf:
           contains:
             enum:
               - google,gs101-cmu-hsi2
+              - google,gs201-cmu-hsi2
 
     then:
       properties:
@@ -175,7 +195,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: google,gs101-cmu-misc
+            enum:
+              - google,gs101-cmu-misc
+              - google,gs201-cmu-misc
 
     then:
       properties:
@@ -196,6 +218,8 @@ allOf:
             enum:
               - google,gs101-cmu-peric0
               - google,gs101-cmu-peric1
+              - google,gs201-cmu-peric0
+              - google,gs201-cmu-peric1
 
     then:
       properties:
@@ -215,7 +239,17 @@ allOf:
       properties:
         compatible:
           contains:
-            const: google,gs101-cmu-top
+            enum:
+              - google,gs101-cmu-top
+              - google,gs201-cmu-top
+              - google,gs201-cmu-apm
+              - google,gs201-cmu-disp
+              - google,gs201-cmu-dpu
+              - google,gs201-cmu-hsi0
+              - google,gs201-cmu-hsi2
+              - google,gs201-cmu-misc
+              - google,gs201-cmu-peric0
+              - google,gs201-cmu-peric1
     then:
       properties:
         samsung,sysreg: false

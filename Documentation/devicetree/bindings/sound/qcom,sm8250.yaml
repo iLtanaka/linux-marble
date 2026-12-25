@@ -17,6 +17,9 @@ properties:
   compatible:
     oneOf:
       - items:
+          - const: arduino,monza-sndcard
+          - const: qcom,qcs8275-sndcard
+      - items:
           - enum:
               - lenovo,yoga-c630-sndcard
               - qcom,db845c-sndcard
@@ -32,6 +35,9 @@ properties:
               - qcom,sm8650-sndcard
               - qcom,sm8750-sndcard
           - const: qcom,sm8450-sndcard
+      - items:
+          - const: motorola,hawao-sndcard
+          - const: qcom,qrb4210-rb2-sndcard
       - enum:
           - ayaneo,pocket-s2-sndcard
           - fairphone,fp4-sndcard
@@ -114,6 +120,30 @@ patternProperties:
         $ref: /schemas/types.yaml#/definitions/string
         maxItems: 1
 
+      qcom,lpi-capture:
+        type: boolean
+        description:
+          Expose a private VA LPI capture link and /dev/q6apm-lpi low-power
+          island detection interface for this VA DAI link.
+
+      convert-rate:
+        description: CPU to codec sample rate convert.
+        $ref: /schemas/types.yaml#/definitions/uint32
+
+      convert-channels:
+        description: CPU to codec channel count convert.
+        $ref: /schemas/types.yaml#/definitions/uint32
+
+      convert-sample-format:
+        description: CPU to codec sample format convert.
+        $ref: /schemas/types.yaml#/definitions/string
+        enum:
+          - s8
+          - s16_le
+          - s24_le
+          - s24_3le
+          - s32_le
+
       cpu:
         description: Holds subnode which indicates cpu dai.
         type: object
@@ -154,6 +184,28 @@ patternProperties:
           sound-dai:
             minItems: 1
             maxItems: 8
+
+          dai-format:
+            description: Audio format used between the CPU and the codecs.
+            $ref: /schemas/types.yaml#/definitions/string
+            enum:
+              - i2s
+              - right_j
+              - left_j
+              - dsp_a
+              - dsp_b
+              - ac97
+              - pdm
+              - msb
+              - lsb
+
+          bitclock-master:
+            description: Indicates the codec is the TDM bit clock master.
+            $ref: /schemas/types.yaml#/definitions/flag
+
+          frame-master:
+            description: Indicates the codec is the TDM frame master.
+            $ref: /schemas/types.yaml#/definitions/flag
 
           dai-tdm-slot-num:
             $ref: /schemas/types.yaml#/definitions/uint32

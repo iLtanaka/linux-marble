@@ -162,4 +162,3 @@ int nfc_ldo_unvote(struct nfc_dev *nfc_dev)
 		pr_err("NxpDrv: %s: set load failed\n", __func__);
 	return ret;
 }
-

@@ -116,6 +116,15 @@ properties:
       Phandle to the memory region reserved for the shared memory bridge to TZ.
     maxItems: 1
 
+  memory-region-names:
+    description:
+      Name for each region in memory-region. A region named "qseecom" is
+      the SCM's heap for QSEECOM shared buffers and trusted-application
+      images; the SCM grows its memory pool to cover it.
+    items:
+      - const: qseecom
+    maxItems: 1
+
   qcom,sdi-enabled:
     description:
       Indicates that the SDI (Secure Debug Image) has been enabled by TZ
@@ -165,9 +174,23 @@ allOf:
         - clocks
         - clock-names
     else:
-      properties:
-        clock-names: false
-        clocks: false
+      if:
+        properties:
+          compatible:
+            contains:
+              const: qcom,scm-sm8350
+      then:
+        properties:
+          clock-names:
+            items:
+              - const: core
+
+          clocks:
+            maxItems: 1
+      else:
+        properties:
+          clock-names: false
+          clocks: false
 
   - if:
       properties:

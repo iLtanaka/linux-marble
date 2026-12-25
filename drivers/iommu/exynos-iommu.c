@@ -729,9 +729,14 @@ static const struct iommu_ops exynos_iommu_ops;
  * struct exynos_sysmmu_soc - what a SoC's System MMUs need beyond the common
  * @clks_optional: the System MMU may have no clock of the application
  *	processor's, being clocked by the subsystem in front of which it sits
+ * @version: preset hardware version when the block sits in a powered-down
+ *	subsystem at probe time (e.g. gs201 BLK_AOC)
+ * @has_vcr: true when the preset controller uses the v7 VM register layout
  */
 struct exynos_sysmmu_soc {
 	bool clks_optional;
+	unsigned int version;
+	bool has_vcr;
 };
 
 static int exynos_sysmmu_probe(struct platform_device *pdev)
@@ -787,7 +792,14 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 	data->sysmmu = dev;
 	spin_lock_init(&data->lock);
 
-	__sysmmu_get_version(data);
+	if (soc && soc->version) {
+		data->version = soc->version;
+		data->has_vcr = soc->has_vcr;
+		data->variant = data->has_vcr ? &sysmmu_v7_vm_variant :
+						&sysmmu_v7_variant;
+	} else {
+		__sysmmu_get_version(data);
+	}
 
 	ret = iommu_device_sysfs_add(&data->iommu, &pdev->dev, NULL,
 				     dev_name(data->sysmmu));
@@ -882,8 +894,15 @@ static const struct exynos_sysmmu_soc gs101_sysmmu_soc = {
 	.clks_optional = true,
 };
 
+static const struct exynos_sysmmu_soc gs201_sysmmu_soc = {
+	.clks_optional = true,
+	.version = MAKE_MMU_VER(8, 1),
+	.has_vcr = true,
+};
+
 static const struct of_device_id sysmmu_of_match[] = {
 	{ .compatible	= "google,gs101-sysmmu", .data = &gs101_sysmmu_soc },
+	{ .compatible	= "google,gs201-sysmmu", .data = &gs201_sysmmu_soc },
 	{ .compatible	= "samsung,exynos-sysmmu", },
 	{ },
 };

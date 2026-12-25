@@ -19,7 +19,9 @@ allOf:
 
 properties:
   compatible:
-    const: google,gs101-dsim
+    enum:
+      - google,gs101-dsim
+      - google,gs201-dsim
 
   reg:
     maxItems: 1

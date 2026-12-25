@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 snd-q6dsp-common-y := q6dsp-common.o q6dsp-lpass-ports.o q6dsp-lpass-clocks.o
 snd-q6apm-y := q6apm.o audioreach.o topology.o q6apm-hostless.o
-q6apm-dai-y := q6apm-dai-driver.o q6apm-voice.o q6apm-voice-backend.o q6apm-voice-pcm.o
+q6apm-dai-y := q6apm-dai-driver.o q6apm-voice.o q6apm-voice-backend.o q6apm-voice-pcm.o q6apm-lpi.o
+snd-q6voice-y := q6voice-dai.o q6voice.o q6voice-common.o q6mvm.o q6cvs.o q6cvp.o
 
 obj-$(CONFIG_SND_SOC_QDSP6_COMMON) += snd-q6dsp-common.o
 obj-$(CONFIG_SND_SOC_QDSP6_CORE) += q6core.o
@@ -19,3 +20,4 @@ obj-$(CONFIG_SND_SOC_QDSP6_APM_LPASS_DAI) += q6apm-lpass-dais.o
 obj-$(CONFIG_SND_SOC_QDSP6_PRM) += q6prm.o
 obj-$(CONFIG_SND_SOC_QDSP6_PRM_LPASS_CLOCKS) += q6prm-clocks.o
 obj-$(CONFIG_SND_SOC_QDSP6_USB) += q6usb.o
+obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE) += snd-q6voice.o

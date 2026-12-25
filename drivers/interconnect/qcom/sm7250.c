@@ -41,7 +41,6 @@ static struct qcom_icc_node qnm_mnoc_hf;
 static struct qcom_icc_node qnm_mnoc_sf;
 static struct qcom_icc_node qnm_snoc_gc;
 static struct qcom_icc_node qnm_snoc_sf;
-static struct qcom_icc_node ipa_core_master;
 static struct qcom_icc_node llcc_mc;
 static struct qcom_icc_node qhm_mnoc_cfg;
 static struct qcom_icc_node qxm_camnoc_icp;
@@ -116,7 +115,6 @@ static struct qcom_icc_node qhs_mdsp_ms_mpu_cfg;
 static struct qcom_icc_node qns_gem_noc_snoc;
 static struct qcom_icc_node qns_llcc;
 static struct qcom_icc_node srvc_gemnoc;
-static struct qcom_icc_node ipa_core_slave;
 static struct qcom_icc_node ebi;
 static struct qcom_icc_node qns_mem_noc_hf;
 static struct qcom_icc_node qns_mem_noc_sf;
@@ -158,7 +156,6 @@ static struct qcom_icc_bcm bcm_sn6;
 static struct qcom_icc_bcm bcm_sn10;
 static struct qcom_icc_bcm bcm_co0;
 static struct qcom_icc_bcm bcm_sh0;
-static struct qcom_icc_bcm bcm_ip0;
 static struct qcom_icc_bcm bcm_mc0;
 static struct qcom_icc_bcm bcm_acv;
 static struct qcom_icc_bcm bcm_mm0;
@@ -405,14 +402,6 @@ static struct qcom_icc_node qnm_snoc_sf = {
 	.buswidth = 16,
 	.num_links = 1,
 	.link_nodes = { &qns_llcc },
-};
-
-static struct qcom_icc_node ipa_core_master = {
-	.name = "ipa_core_master",
-	.channels = 1,
-	.buswidth = 8,
-	.num_links = 1,
-	.link_nodes = { &ipa_core_slave },
 };
 
 static struct qcom_icc_node llcc_mc = {
@@ -969,13 +958,6 @@ static struct qcom_icc_node srvc_gemnoc = {
 	.num_links = 0,
 };
 
-static struct qcom_icc_node ipa_core_slave = {
-	.name = "ipa_core_slave",
-	.channels = 1,
-	.buswidth = 8,
-	.num_links = 0,
-};
-
 static struct qcom_icc_node ebi = {
 	.name = "ebi",
 	.channels = 2,
@@ -1269,13 +1251,6 @@ static struct qcom_icc_bcm bcm_sh0 = {
 	.nodes = { &qns_llcc },
 };
 
-static struct qcom_icc_bcm bcm_ip0 = {
-	.name = "IP0",
-	.keepalive = false,
-	.num_nodes = 1,
-	.nodes = { &ipa_core_slave },
-};
-
 static struct qcom_icc_bcm bcm_mc0 = {
 	.name = "MC0",
 	.keepalive = true,
@@ -1285,6 +1260,7 @@ static struct qcom_icc_bcm bcm_mc0 = {
 
 static struct qcom_icc_bcm bcm_acv = {
 	.name = "ACV",
+	.enable_mask = BIT(3),
 	.keepalive = false,
 	.num_nodes = 1,
 	.nodes = { &ebi },
@@ -1504,22 +1480,6 @@ static const struct qcom_icc_desc sm7250_gem_noc = {
 	.num_bcms = ARRAY_SIZE(gem_noc_bcms),
 };
 
-static struct qcom_icc_bcm * const ipa_virt_bcms[] = {
-	&bcm_ip0,
-};
-
-static struct qcom_icc_node * const ipa_virt_nodes[] = {
-	[MASTER_IPA_CORE] = &ipa_core_master,
-	[SLAVE_IPA_CORE] = &ipa_core_slave,
-};
-
-static const struct qcom_icc_desc sm7250_ipa_virt = {
-	.nodes = ipa_virt_nodes,
-	.num_nodes = ARRAY_SIZE(ipa_virt_nodes),
-	.bcms = ipa_virt_bcms,
-	.num_bcms = ARRAY_SIZE(ipa_virt_bcms),
-};
-
 static struct qcom_icc_bcm * const mc_virt_bcms[] = {
 	&bcm_acv,
 	&bcm_mc0,
@@ -1647,7 +1607,6 @@ static const struct of_device_id qnoc_of_match[] = {
 	{ .compatible = "qcom,sm7250-config-noc", .data = &sm7250_config_noc },
 	{ .compatible = "qcom,sm7250-dc-noc", .data = &sm7250_dc_noc },
 	{ .compatible = "qcom,sm7250-gem-noc", .data = &sm7250_gem_noc },
-	{ .compatible = "qcom,sm7250-ipa-virt", .data = &sm7250_ipa_virt },
 	{ .compatible = "qcom,sm7250-mc-virt", .data = &sm7250_mc_virt },
 	{ .compatible = "qcom,sm7250-mmss-noc", .data = &sm7250_mmss_noc },
 	{ .compatible = "qcom,sm7250-npu-noc", .data = &sm7250_npu_noc },

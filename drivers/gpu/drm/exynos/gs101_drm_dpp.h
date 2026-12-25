@@ -16,6 +16,8 @@ struct gs101_dpp;
 
 struct gs101_dpp *gs101_dpp_get(struct device *consumer,
 				struct device_node *np);
+void gs101_dpp_size(struct gs101_dpp *dpp, unsigned int *width,
+		    unsigned int *height);
 
 int gs101_dpp_check(struct gs101_dpp *dpp, struct drm_framebuffer *fb,
 		    unsigned int w, unsigned int h);

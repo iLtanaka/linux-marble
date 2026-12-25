@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Oplus UFF sensor platform control. SPI transfers are owned by QTEE.
- * GPIOs, supply and timings come from Aston's factory tree and UFF driver.
+ * GPIOs, supplies and timings come from the factory trees and UFF driver
+ * of each phone.
  */
 #include <linux/atomic.h>
 #include <linux/delay.h>
@@ -14,10 +15,15 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/uff_fp.h>
+
+struct uff_fp_data {
+	int min_uV, max_uV;
+};
 
 struct uff_fp {
 	struct miscdevice misc;
@@ -261,6 +267,7 @@ static const struct file_operations uff_fp_fops = {
 static int uff_fp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const struct uff_fp_data *data = device_get_match_data(dev);
 	struct uff_fp *fp;
 	int ret;
 
@@ -286,8 +293,7 @@ static int uff_fp_probe(struct platform_device *pdev)
 		ret = PTR_ERR(fp->vdd);
 		goto fail;
 	}
-	/* Factory asks for 3.010 V; PM8550 PLDO steps round this to 3.016 V. */
-	ret = regulator_set_voltage(fp->vdd, 3010000, 3016000);
+	ret = regulator_set_voltage(fp->vdd, data->min_uV, data->max_uV);
 	if (ret)
 		goto fail;
 	ret = regulator_set_load(fp->vdd, 150000);
@@ -352,8 +358,18 @@ static int uff_fp_suspend(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(uff_fp_pm_ops, uff_fp_suspend, NULL);
 
+/* Factory asks for 3.010 V; PM8550 PLDO steps round this to 3.016 V. */
+static const struct uff_fp_data aston_data = {
+	.min_uV = 3010000, .max_uV = 3016000,
+};
+
+static const struct uff_fp_data infiniti_data = {
+	.min_uV = 3200000, .max_uV = 3200000,
+};
+
 static const struct of_device_id uff_fp_of_match[] = {
-	{ .compatible = "oneplus,aston-fingerprint" },
+	{ .compatible = "oneplus,aston-fingerprint", .data = &aston_data },
+	{ .compatible = "oneplus,infiniti-fingerprint", .data = &infiniti_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, uff_fp_of_match);
@@ -369,5 +385,5 @@ static struct platform_driver uff_fp_driver = {
 };
 module_platform_driver(uff_fp_driver);
 
-MODULE_DESCRIPTION("OnePlus Aston UFF fingerprint platform control");
+MODULE_DESCRIPTION("OnePlus UFF fingerprint platform control");
 MODULE_LICENSE("GPL");

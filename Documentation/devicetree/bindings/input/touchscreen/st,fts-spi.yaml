@@ -44,6 +44,9 @@ properties:
   vdd-supply:
     description: Power supply of the controller.
 
+  vio-supply:
+    description: Optional I/O power supply of the controller.
+
   st,panel_map:
     $ref: /schemas/types.yaml#/definitions/phandle-array
     description: |

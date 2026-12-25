@@ -68,7 +68,7 @@
 	};
 
 	chosen {
-		bootargs = "rdinit=/init panic=0 loglevel=7 log_buf_len=2M bootconfig";
+		bootargs = "rdinit=/init panic=0 loglevel=7 log_buf_len=2M bootconfig mem_sleep_default=s2idle";
 
 		fdt-handoff {
 			stock-compatible = "qcom,kalama";
@@ -410,6 +410,25 @@
 		vddrfa1p2-supply = <&vreg_s4g_1p3>;
 		vddrfa1p8-supply = <&vreg_s6g_1p8>;
 
+		/*
+		 * Stock WCN7850 (0x1107) qcom,pdc_init_table: hand s4e, s4g,
+		 * and s6g to the WLAN RF PDC and s2g, s5g to the BB PDC.
+		 */
+		qcom,qmp = <&aoss_qmp>;
+		qcom,aoss-pdc-config = "{class: wlan_pdc, ss: rf, res: s4e.v, upval: 916}",
+				       "{class: wlan_pdc, ss: rf, res: s4e.v, dwnval: 612}",
+				       "{class: wlan_pdc, ss: rf, res: s4g.v, upval: 1316}",
+				       "{class: wlan_pdc, ss: rf, res: s4g.v, dwnval: 944}",
+				       "{class: wlan_pdc, ss: rf, res: s6g.v, upval: 1864}",
+				       "{class: wlan_pdc, ss: rf, res: s6g.v, dwnval: 1820}",
+				       "{class: wlan_pdc, ss: rf, res: s2g.m, enable: 0}",
+				       "{class: wlan_pdc, ss: rf, res: s2g.v, enable: 0}",
+				       "{class: wlan_pdc, ss: bb, res: pdc, enable: 1}",
+				       "{class: wlan_pdc, ss: bb, res: s2g.v, upval: 976}",
+				       "{class: wlan_pdc, ss: bb, res: s2g.v, dwnval: 800}",
+				       "{class: wlan_pdc, ss: bb, res: s5g.v, upval: 940}",
+				       "{class: wlan_pdc, ss: bb, res: s5g.v, dwnval: 420}";
+
 		regulators {
 			vreg_pmu_rfa_cmn: ldo0 {
 				regulator-name = "vreg_pmu_rfa_cmn";
@@ -476,28 +495,26 @@
 			regulator-name = "vreg_bob1";
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3960000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_bob2: bob2 {
 			regulator-name = "vreg_bob2";
 			regulator-min-microvolt = <2720000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_l1b_1p8: ldo1 {
 			regulator-name = "vreg_l1b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2b_3p0: ldo2 {
 			regulator-name = "vreg_l2b_3p0";
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l4b_1p8: ldo4 {
@@ -518,14 +535,12 @@
 			regulator-name = "vreg_l6b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l7b_1p8: ldo7 {
 			regulator-name = "vreg_l7b_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l8b_1p8: ldo8 {
@@ -541,7 +556,6 @@
 			regulator-name = "vreg_l9b_3p3";
 			regulator-min-microvolt = <2960000>;
 			regulator-max-microvolt = <3008000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l10b_1p8: ldo10 {
@@ -549,14 +563,12 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
-			regulator-always-on;
 		};
 
 		vreg_l11b_1p2: ldo11 {
 			regulator-name = "vreg_l11b_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1504000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l12b_1p8: ldo12 {
@@ -578,6 +590,9 @@
 			regulator-min-microvolt = <2800000>;
 			regulator-max-microvolt = <3200000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l15b_1p8: ldo15 {
@@ -592,7 +607,6 @@
 			regulator-name = "vreg_l16b_2p8";
 			regulator-min-microvolt = <2800000>;
 			regulator-max-microvolt = <2800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l17b_2p5: ldo17 {
@@ -600,6 +614,9 @@
 			regulator-min-microvolt = <2504000>;
 			regulator-max-microvolt = <2504000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -607,20 +624,19 @@
 		compatible = "qcom,pm8550vs-rpmh-regulators";
 		qcom,pmic-id = "c";
 
+		vdd-l1-supply = <&vreg_s4g_1p3>;
 		vdd-l3-supply = <&vreg_s4e_0p9>;
 
 		vreg_l1c_0p91: ldo1 {
 			regulator-name = "vreg_l1c_0p9";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3c_0p91: ldo3 {
 			regulator-name = "vreg_l3c_0p9";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -635,6 +651,9 @@
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <920000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -652,14 +671,13 @@
 			regulator-name = "vreg_s4e_0p9";
 			regulator-min-microvolt = <904000>;
 			regulator-max-microvolt = <984000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s5e_1p1: smps5 {
 			regulator-name = "vreg_s5e_1p1";
 			regulator-min-microvolt = <1008000>;
 			regulator-max-microvolt = <1120000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l1e_0p88: ldo1 {
@@ -673,7 +691,6 @@
 			regulator-name = "vreg_l2e_0p9";
 			regulator-min-microvolt = <864000>;
 			regulator-max-microvolt = <970000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3e_1p2: ldo3 {
@@ -697,28 +714,24 @@
 			regulator-name = "vreg_s4f_0p5";
 			regulator-min-microvolt = <300000>;
 			regulator-max-microvolt = <700000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l1f_0p9: ldo1 {
 			regulator-name = "vreg_l1f_0p9";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2f_0p88: ldo2 {
 			regulator-name = "vreg_l2f_0p88";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3f_0p91: ldo3 {
 			regulator-name = "vreg_l3f_0p91";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -740,35 +753,34 @@
 			regulator-name = "vreg_s1g_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1300000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_s2g_0p8: smps2 {
 			regulator-name = "vreg_s2g_0p8";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <1036000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s4g_1p3: smps4 {
 			regulator-name = "vreg_s4g_1p3";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1352000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s5g_0p8: smps5 {
 			regulator-name = "vreg_s5g_0p8";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <1004000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_s6g_1p8: smps6 {
 			regulator-name = "vreg_s6g_1p8";
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <2000000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
 		};
 
 		vreg_l1g_1p2: ldo1 {
@@ -776,6 +788,9 @@
 			regulator-min-microvolt = <1144000>;
 			regulator-max-microvolt = <1256000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2g_1p2: ldo2 {
@@ -866,49 +881,42 @@
 			regulator-name = "vreg_l1k_0p4";
 			regulator-min-microvolt = <400000>;
 			regulator-max-microvolt = <900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2k_0p5: ldo2 {
 			regulator-name = "vreg_l2k_0p5";
 			regulator-min-microvolt = <500000>;
 			regulator-max-microvolt = <900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l3k_0p88: ldo3 {
 			regulator-name = "vreg_l3k_0p88";
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <912000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l4k_1p2: ldo4 {
 			regulator-name = "vreg_l4k_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l5k_0p8: ldo5 {
 			regulator-name = "vreg_l5k_0p8";
 			regulator-min-microvolt = <800000>;
 			regulator-max-microvolt = <800000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l6k_1p77: ldo6 {
 			regulator-name = "vreg_l6k_1p77";
 			regulator-min-microvolt = <1776000>;
 			regulator-max-microvolt = <1900000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l7k_1p2: ldo7 {
 			regulator-name = "vreg_l7k_1p2";
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
-			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 };
@@ -962,6 +970,7 @@
 &cci0_i2c0 {
 	#address-cells = <1>;
 	#size-cells = <0>;
+	vbus-supply = <&vreg_l10b_1p8>;
 
 	/*
 	 * Main camera focus motor, JD5516W. It has the DW9719 register layout
@@ -972,6 +981,7 @@
 		reg = <0x0c>;
 
 		vdd-supply = <&cam_vaf_2p8>;
+		vio-supply = <&vreg_l10b_1p8>;
 
 		dongwoon,sac-mode = <4>;
 		dongwoon,vcm-prescale = <8>;
@@ -1014,6 +1024,7 @@
 &cci0_i2c1 {
 	#address-cells = <1>;
 	#size-cells = <0>;
+	vbus-supply = <&vreg_l10b_1p8>;
 
 	/* Ultrawide, 8 MP. Stock: camera 1, CSIPHY3, MCLK1, reset gpio118. */
 	camera@1a {
@@ -1057,6 +1068,7 @@
 		clock-frequency = <1000000>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+		vbus-supply = <&vreg_l10b_1p8>;
 
 		/* Front, 16 MP. Stock: camera 3, CSIPHY1, MCLK4, reset gpio120. */
 		camera@10 {
@@ -1641,9 +1653,30 @@
 		drive-strength = <8>;
 		bias-pull-down;
 	};
+
+	qup_uart14_sleep_tx: qup-uart14-sleep-tx-state {
+		pins = "gpio78";
+		function = "qup2_se6";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart14_sleep_rx: qup-uart14-sleep-rx-state {
+		pins = "gpio79";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
 };
 
 &uart14 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 461 IRQ_TYPE_LEVEL_HIGH 0>,
+			      <&tlmm 79 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-0 = <&qup_uart14_default>, <&qup_uart14_cts_rts>;
+	pinctrl-1 = <&qup_uart14_sleep_tx>, <&qup_uart14_sleep_rx>,
+		    <&qup_uart14_cts_rts>;
+	pinctrl-names = "default", "sleep";
 	status = "okay";
 
 	bluetooth {

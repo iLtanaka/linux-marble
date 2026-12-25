@@ -10,10 +10,14 @@ signed again with KEY, which must be the key the template was signed with;
 the fingerprint property becomes the kernel release. Needs lz4, avbtool and
 unpack_bootimg.
 
-Usage: devices/boot/mediatek-lk TEMPLATE IMAGE KEY OUTPUT [EVIDENCE]
+Usage: devices/boot/mediatek-lk TEMPLATE IMAGE KEY OUTPUT [EVIDENCE] [--tail TAIL]
 
 EVIDENCE, when given, is a directory that receives the avbtool
 verification and the unpacked header.
+
+TAIL, when given, is a filesystem image written right after the kernel,
+at the next page. The bootloader loads only what the header lists and
+never reads it; Linux mounts it in place from the partition.
 """
 import hashlib
 import json
@@ -41,10 +45,17 @@ def sha256(data):
 
 
 def main():
-    if len(sys.argv) not in (5, 6):
+    args = sys.argv[1:]
+    tail = b''
+    if '--tail' in args:
+        at = args.index('--tail')
+        tail = Path(args[at + 1]).read_bytes()
+        del args[at:at + 2]
+    if len(args) not in (4, 5):
         sys.exit(__doc__)
-    template, image, key, output = map(Path, sys.argv[1:5])
-    evidence = Path(sys.argv[5]) if len(sys.argv) == 6 else None
+    assert len(tail) % PAGE == 0, 'tail is not a whole number of pages'
+    template, image, key, output = map(Path, args[:4])
+    evidence = Path(args[4]) if len(args) == 5 else None
     assert not output.exists(), f'{output} exists'
     stock = template.read_bytes()
     kernel = image.read_bytes()
@@ -73,13 +84,16 @@ def main():
         content = packed.read_bytes()
         assert content[:4] == LEGACY_LZ4, 'lz4 did not write legacy LZ4'
         struct.pack_into('<I', header, KERNEL_SIZE, len(content))
-        output.write_bytes(bytes(header) + content + b'\0' * (-len(content) % PAGE))
+        padded = content + b'\0' * (-len(content) % PAGE)
+        output.write_bytes(bytes(header) + padded + tail)
         run('avbtool', 'add_hash_footer', '--image', output, '--partition_size', len(stock),
             '--partition_name', 'boot', '--hash_algorithm', 'sha256', '--algorithm', algorithm,
             '--key', key, '--salt', salt,
             *[a for name, value in props for a in ('--prop', f'{name}:{value}')])
         result = output.read_bytes()
         assert len(result) == len(stock) and result[:PAGE] == header
+        start = PAGE + len(padded)
+        assert result[start:start + len(tail)] == tail, 'tail is not after the kernel'
 
         # avbtool checks the hash descriptor against boot.img next to the
         # image it verifies, whatever OUTPUT is called.

@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,s6e3hc4.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S6E3HC4 AMOLED DDIC
+
+maintainers:
+  - coffeecode <kevinreyesart@gmail.com>
+
+description:
+  The S6E3HC4 is a display driver IC with a connected 1440x3120 AMOLED
+  panel, driven in DSI command mode, as fitted to the Google Pixel 7 Pro.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,s6e3hc4
+
+  reg:
+    maxItems: 1
+
+  vddi-supply:
+    description: VDDI (logic and I/O) supply
+
+  vddd-supply:
+    description: VDDD (digital core) supply
+
+  vci-supply:
+    description: VCI (analog) supply
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddi-supply
+  - vddd-supply
+  - vci-supply
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,s6e3hc4";
+            reg = <0>;
+            reset-gpios = <&gpa7 1 GPIO_ACTIVE_LOW>;
+            vddi-supply = <&s2mpg13_bucka>;
+            vddd-supply = <&ldo28m>;
+            vci-supply = <&ldo27m>;
+        };
+    };

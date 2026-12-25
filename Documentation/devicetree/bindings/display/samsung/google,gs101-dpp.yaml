@@ -16,7 +16,9 @@ description: |
 
 properties:
   compatible:
-    const: google,gs101-dpp
+    enum:
+      - google,gs101-dpp
+      - google,gs201-dpp
 
   reg:
     items:

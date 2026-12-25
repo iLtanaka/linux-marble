@@ -8,9 +8,15 @@ title: Google Pixel 5a (barbet) battery gauge
 
 description: |
   A voltage-only gauge for the Pixel 5a battery. It reads the PM7250B VADC
-  battery voltage channel and reports the state of charge over a linear
-  open-circuit window between the two voltage properties. The status follows
-  the PM7250B charger when it is present.
+  battery voltage channel and reports the state of charge from the
+  open-circuit voltage curve of its monitored-battery, or without one over a
+  linear window between the two voltage properties. With the QGauge and a
+  monitored-battery resistance, the terminal voltage is corrected to open
+  circuit for the current's drop across the cell. The status follows the
+  PM7250B charger when it is present.
+
+allOf:
+  - $ref: power-supply.yaml#
 
 maintainers:
   - Bronson <bronsonmathews@gmail.com>
@@ -23,13 +29,27 @@ properties:
     maxItems: 1
     description: The VADC channel connected to the battery voltage sense.
 
+  monitored-battery: true
+
+  google,qgauge:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: The PMIC holding the QGauge
+          - description: The QGauge's base address in that PMIC
+    description: The QGauge whose ADC gives the battery current.
+
   voltage-min-microvolt:
     default: 3200000
-    description: Battery voltage reported as an empty battery.
+    deprecated: true
+    description: Battery voltage reported as an empty battery, without a
+      monitored-battery.
 
   voltage-max-microvolt:
     default: 4350000
-    description: Battery voltage reported as a full battery.
+    deprecated: true
+    description: Battery voltage reported as a full battery, without a
+      monitored-battery.
 
 required:
   - compatible
@@ -39,10 +59,10 @@ unevaluatedProperties: false
 
 examples:
   - |
-    battery {
+    fuel-gauge {
         compatible = "google,barbet-battery";
         io-channels = <&pm7250b_adc 0x84>;
-        voltage-min-microvolt = <3200000>;
-        voltage-max-microvolt = <4350000>;
+        monitored-battery = <&battery>;
+        google,qgauge = <&pm7250b 0x4800>;
     };
 ...

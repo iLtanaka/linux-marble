@@ -153,8 +153,26 @@ dma_addr_t exynos_drm_fb_dma_addr(struct drm_framebuffer *fb, int index)
 	return exynos_gem->dma_addr + fb->offsets[index];
 }
 
+static void exynos_atomic_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *old, *new;
+	struct drm_crtc *base;
+	int i;
+
+	/* Bridge disable runs before the encoder and CRTC disable hooks. */
+	for_each_oldnew_crtc_in_state(state, base, old, new, i) {
+		struct exynos_drm_crtc *crtc = to_exynos_crtc(base);
+
+		if (old->active && drm_atomic_crtc_needs_modeset(new) &&
+		    crtc->ops->set_trigger)
+			crtc->ops->set_trigger(crtc, false);
+	}
+
+	drm_atomic_helper_commit_tail_rpm(state);
+}
+
 static struct drm_mode_config_helper_funcs exynos_drm_mode_config_helpers = {
-	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+	.atomic_commit_tail = exynos_atomic_commit_tail,
 };
 
 static const struct drm_mode_config_funcs exynos_drm_mode_config_funcs = {

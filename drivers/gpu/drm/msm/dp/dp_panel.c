@@ -13,6 +13,7 @@
 #include <drm/drm_print.h>
 
 #include <linux/io.h>
+#include <linux/phy/phy.h>
 #include <linux/types.h>
 #include <asm/byteorder.h>
 
@@ -24,6 +25,7 @@ struct msm_dp_panel_private {
 	struct msm_dp_panel msm_dp_panel;
 	struct drm_dp_aux *aux;
 	struct msm_dp_link *link;
+	struct phy *phy;
 	void __iomem *link_base;
 	void __iomem *p0_base;
 	bool panel_on;
@@ -87,7 +89,7 @@ static void msm_dp_panel_read_psr_cap(struct msm_dp_panel_private *panel)
 
 static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel)
 {
-	int rc, max_lttpr_lanes, max_lttpr_rate;
+	int rc, max_lttpr_lanes, max_lttpr_rate, phy_lanes;
 	struct msm_dp_panel_private *panel;
 	struct msm_dp_link_info *link_info;
 	struct msm_dp_link *link;
@@ -193,6 +195,11 @@ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel)
 	if (link_info->num_lanes > link->max_dp_lanes)
 		link_info->num_lanes = link->max_dp_lanes;
 
+	/* Limit data lanes from active Type-C / PHY pin assignment */
+	phy_lanes = panel->phy ? phy_get_bus_width(panel->phy) : 0;
+	if (phy_lanes > 0 && phy_lanes < link_info->num_lanes)
+		link_info->num_lanes = phy_lanes;
+
 	/* Limit data lanes from LTTPR capabilities, if any */
 	if (max_lttpr_lanes && max_lttpr_lanes < link_info->num_lanes)
 		link_info->num_lanes = max_lttpr_lanes;
@@ -262,8 +269,16 @@ int msm_dp_panel_read_link_caps(struct msm_dp_panel *msm_dp_panel,
 	}
 
 	if (drm_dp_is_branch(msm_dp_panel->dpcd)) {
+		if (msm_dp_panel->dpcd[DP_DPCD_REV] >= DP_DPCD_REV_12) {
+			u8 mstm_cap = 0;
+
+			if (drm_dp_dpcd_readb(panel->aux, DP_MSTM_CAP, &mstm_cap) == 1 &&
+			    (mstm_cap & DP_MST_CAP))
+				drm_dp_dpcd_writeb(panel->aux, DP_MSTM_CTRL, 0);
+		}
+
 		count = drm_dp_read_sink_count(panel->aux);
-		if (!count) {
+		if (count <= 0) {
 			panel->link->sink_count = 0;
 			return -ENOTCONN;
 		}
@@ -700,6 +715,7 @@ int msm_dp_panel_init_panel_info(struct msm_dp_panel *msm_dp_panel,
 
 struct msm_dp_panel *msm_dp_panel_get(struct device *dev, struct drm_dp_aux *aux,
 			      struct msm_dp_link *link,
+			      struct phy *phy,
 			      void __iomem *link_base,
 			      void __iomem *p0_base)
 {
@@ -718,6 +734,7 @@ struct msm_dp_panel *msm_dp_panel_get(struct device *dev, struct drm_dp_aux *aux
 	panel->dev = dev;
 	panel->aux = aux;
 	panel->link = link;
+	panel->phy = phy;
 	panel->link_base = link_base;
 	panel->p0_base = p0_base;
 

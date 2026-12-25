@@ -4,6 +4,7 @@
 #ifndef __MT792X_H
 #define __MT792X_H
 
+#include <linux/in6.h>
 #include <linux/interrupt.h>
 #include <linux/ktime.h>
 
@@ -200,6 +201,17 @@ struct mt792x_vif {
 	struct timer_list csa_timer;
 
 	struct mt792x_nan nan;
+
+#ifdef CONFIG_PM
+	u8 rekey_kek[NL80211_KEK_LEN];
+	u8 rekey_kck[NL80211_KCK_LEN];
+	u8 rekey_replay_ctr[NL80211_REPLAY_CTR_LEN];
+	bool rekey_valid;
+#endif
+#if IS_ENABLED(CONFIG_IPV6)
+	struct in6_addr ipv6_addrs[IEEE80211_BSS_ARP_ADDR_LIST_LEN];
+	u8 ipv6_addr_cnt;
+#endif
 };
 
 struct mt792x_phy {

@@ -16,6 +16,7 @@
 #include <linux/dma-mapping.h>
 #include <sound/pcm_params.h>
 #include "q6apm.h"
+#include "q6apm-lpi.h"
 #include "q6apm-voice.h"
 #include "q6apm-voice-backend.h"
 
@@ -100,6 +101,7 @@ struct q6apm_dai_rtd {
 struct q6apm_dai_data {
 	long long sid;
 	struct q6apm_voice *voice;
+	struct q6apm_lpi *lpi;
 	struct mutex dma_lock; /* Serialize fixed PCM buffer ownership and quarantine. */
 	struct list_head pcm_buffers;
 };
@@ -132,6 +134,21 @@ static const struct snd_pcm_hardware q6apm_voice_hardware = {
 	.channels_max = 2,
 	.buffer_bytes_max = 4096,
 	.period_bytes_min = 1024,
+	.period_bytes_max = 2048,
+	.periods_min = 2,
+	.periods_max = 2,
+};
+
+static const struct snd_pcm_hardware q6apm_lpi_hardware = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S32_LE,
+	.rates = SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_48000,
+	.rate_min = 16000,
+	.rate_max = 48000,
+	.channels_min = 1,
+	.channels_max = 2,
+	.buffer_bytes_max = 4096,
+	.period_bytes_min = 512,
 	.period_bytes_max = 2048,
 	.periods_min = 2,
 	.periods_max = 2,
@@ -384,6 +401,9 @@ static int q6apm_dai_ack(struct snd_soc_component *component, struct snd_pcm_sub
 		return 0;
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		if (prtd->state != Q6APM_STREAM_RUNNING)
+			return 0;
+
 		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
 		for (i = 0; i < avail_periods; i++) {
 			ret = q6apm_write_async(prtd->graph, prtd->pcm_count, 0, 0, NO_TIMESTAMP);
@@ -412,6 +432,7 @@ static int q6apm_dai_trigger(struct snd_soc_component *component,
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		prtd->state = Q6APM_STREAM_RUNNING;
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
 		/* TODO support be handled via SoftPause Module */
@@ -449,9 +470,15 @@ static int q6apm_dai_open(struct snd_soc_component *component,
 		return -EINVAL;
 	}
 	if (q6apm_dai_voice(substream)) {
-		if (!q6apm_voice_backend_allowed(pdata->voice))
-			return -EBUSY;
-		runtime->hw = q6apm_voice_hardware;
+		if (!strcmp(soc_prtd->dai_link->name, Q6APM_LPI_VA_LINK)) {
+			if (!q6apm_lpi_backend_allowed(pdata->lpi))
+				return -EBUSY;
+			runtime->hw = q6apm_lpi_hardware;
+		} else {
+			if (!q6apm_voice_backend_allowed(pdata->voice))
+				return -EBUSY;
+			runtime->hw = q6apm_voice_hardware;
+		}
 		return 0;
 	}
 	if (!q6apm_voice_pcm_allowed(pdata->voice))
@@ -988,6 +1015,9 @@ static int q6apm_dai_compr_set_params(struct snd_soc_component *component,
 	if (!pdata)
 		return -EINVAL;
 
+	if (runtime->buffer_size > prtd->dma_buffer.bytes)
+		return -EINVAL;
+
 	prtd->periods = runtime->fragments;
 	prtd->pcm_count = runtime->fragment_size;
 	prtd->pcm_size = runtime->fragments * runtime->fragment_size;
@@ -1171,13 +1201,28 @@ static int q6apm_dai_component_probe(struct snd_soc_component *component)
 	struct q6apm_dai_data *pdata = snd_soc_component_get_drvdata(component);
 	int ret;
 
+	pdata->lpi = q6apm_lpi_create(component);
+	if (IS_ERR(pdata->lpi)) {
+		ret = PTR_ERR(pdata->lpi);
+		pdata->lpi = NULL;
+		return ret;
+	}
+
 	pdata->voice = q6apm_voice_create(component);
-	if (IS_ERR_OR_NULL(pdata->voice))
-		return PTR_ERR_OR_ZERO(pdata->voice);
+	if (IS_ERR_OR_NULL(pdata->voice)) {
+		ret = PTR_ERR_OR_ZERO(pdata->voice);
+		if (ret) {
+			q6apm_lpi_free(pdata->lpi);
+			pdata->lpi = NULL;
+		}
+		return ret;
+	}
 	ret = q6apm_voice_pcm_create(component);
 	if (ret) {
 		q6apm_voice_free(pdata->voice);
 		pdata->voice = NULL;
+		q6apm_lpi_free(pdata->lpi);
+		pdata->lpi = NULL;
 	}
 	return ret;
 }
@@ -1187,6 +1232,7 @@ static void q6apm_dai_component_remove(struct snd_soc_component *component)
 	struct q6apm_dai_data *pdata = snd_soc_component_get_drvdata(component);
 
 	q6apm_voice_free(pdata->voice);
+	q6apm_lpi_free(pdata->lpi);
 }
 
 static const struct snd_soc_component_driver q6apm_fe_dai_component = {

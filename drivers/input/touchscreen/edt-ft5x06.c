@@ -18,6 +18,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
@@ -96,6 +97,8 @@
 #define FT3518_GESTURE_FOD		0x26
 #define FT3518_GESTURE_DATA_LEN		26
 #define FT3518_FOD_INFO_LEN		9
+#define FT3518_MAX_ID			0x0a
+#define FT3518_RELEASE_TIMEOUT_MS	200
 
 enum edt_pmode {
 	EDT_PMODE_NOT_SUPPORTED,
@@ -169,6 +172,10 @@ struct edt_ft5x06_ts_data {
 	enum edt_ver version;
 	unsigned int crc_errors;
 	unsigned int header_errors;
+
+	/* FT3518: serialises reports with the release timeout */
+	struct mutex report_lock;
+	struct delayed_work release_work;
 };
 
 struct edt_i2c_chip_data {
@@ -347,6 +354,64 @@ static int edt_ft5x06_ts_read_ft3518(struct edt_ft5x06_ts_data *tsdata,
 				tsdata->tdata_len - 16);
 }
 
+/*
+ * As FocalTech's driver does for these chips: parse the points up to the
+ * first invalid ID, and drop a frame that contradicts its own point count
+ * (contacts down while the count is zero, or a count with no valid point).
+ * Returns the number of points to parse, or -EINVAL for a frame to drop.
+ */
+static int edt_ft3518_check_frame(struct edt_ft5x06_ts_data *tsdata,
+				  u8 *rdbuf, unsigned int points)
+{
+	int n;
+
+	for (n = 0; n < tsdata->max_support_points; n++) {
+		u8 *buf = &rdbuf[n * tsdata->point_len + tsdata->tdata_offset];
+
+		if ((buf[2] >> 4) >= FT3518_MAX_ID)
+			break;
+		if (!points && (buf[0] >> 6) != TOUCH_EVENT_UP)
+			return -EINVAL;
+	}
+
+	if (!n && points)
+		return -EINVAL;
+
+	return n;
+}
+
+static void edt_ft3518_release_all(struct edt_ft5x06_ts_data *tsdata)
+{
+	int i;
+
+	for (i = 0; i < tsdata->max_support_points; i++) {
+		input_mt_slot(tsdata->input, i);
+		input_mt_report_slot_inactive(tsdata->input);
+	}
+	input_mt_report_pointer_emulation(tsdata->input, true);
+	input_sync(tsdata->input);
+}
+
+/*
+ * No interrupt for FT3518_RELEASE_TIMEOUT_MS: the controller does not always
+ * send the final UP of a lift, so release every contact, as FocalTech's
+ * driver does. Also read the pending report and drop it: a missed edge
+ * leaves the edge-triggered INT line low until the report is read, and
+ * touch would stay dead until reboot.
+ */
+static void edt_ft3518_release_work(struct work_struct *work)
+{
+	struct edt_ft5x06_ts_data *tsdata =
+		container_of(to_delayed_work(work), struct edt_ft5x06_ts_data,
+			     release_work);
+	u8 rdbuf[63];
+
+	mutex_lock(&tsdata->report_lock);
+	edt_ft5x06_ts_read_ft3518(tsdata, rdbuf);
+	edt_ft3518_release_all(tsdata);
+	mutex_unlock(&tsdata->report_lock);
+}
+
 static void edt_ft5x06_ts_fod_event(struct edt_ft5x06_ts_data *tsdata)
 {
 	struct device *dev = &tsdata->client->dev;
@@ -437,6 +502,7 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 	struct device *dev = &tsdata->client->dev;
 	u8 rdbuf[63];
 	int i, type, x, y, id;
+	int points = tsdata->max_support_points;
 	int error;
 
 	if (tsdata->gesture) {
@@ -445,6 +511,9 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 	}
 
 	if (tsdata->drop_unused) {
+		mod_delayed_work(system_dfl_wq, &tsdata->release_work,
+				 msecs_to_jiffies(FT3518_RELEASE_TIMEOUT_MS));
+		mutex_lock(&tsdata->report_lock);
 		error = edt_ft5x06_ts_read_ft3518(tsdata, rdbuf);
 	} else {
 		memset(rdbuf, 0, sizeof(rdbuf));
@@ -454,24 +523,27 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 	if (error) {
 		dev_err_ratelimited(dev, "Unable to fetch data, error: %d\n",
 				    error);
-		goto out;
+		goto unlock;
 	}
 
 	if (tsdata->drop_unused) {
-		u8 points = rdbuf[2] & 0x0f;
+		u8 count = rdbuf[2] & 0x0f;
 
-		if (points > tsdata->max_support_points)
-			goto out;
+		if (count > tsdata->max_support_points)
+			goto unlock;
+		points = edt_ft3518_check_frame(tsdata, rdbuf, count);
+		if (points < 0)
+			goto unlock;
 		tsdata->fod_contact = false;
-		if (!points) {
+		if (!count) {
 			input_mt_drop_unused(tsdata->input);
 			input_mt_report_pointer_emulation(tsdata->input, true);
 			input_sync(tsdata->input);
-			goto out;
+			goto unlock;
 		}
 	}
 
-	for (i = 0; i < tsdata->max_support_points; i++) {
+	for (i = 0; i < points; i++) {
 		u8 *buf = &rdbuf[i * tsdata->point_len + tsdata->tdata_offset];
 
 		type = buf[0] >> 6;
@@ -505,6 +577,9 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
 	input_mt_report_pointer_emulation(tsdata->input, true);
 	input_sync(tsdata->input);
 
+unlock:
+	if (tsdata->drop_unused)
+		mutex_unlock(&tsdata->report_lock);
 out:
 	return IRQ_HANDLED;
 }
@@ -1274,6 +1349,7 @@ static int edt_ft5x06_panel_disabling(struct drm_panel_follower *follower)
 	int i;
 
 	disable_irq(tsdata->client->irq);
+	cancel_delayed_work_sync(&tsdata->release_work);
 
 	/* Release any finger still down as the display turns off. */
 	tsdata->fod_contact = false;
@@ -1410,6 +1486,14 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 
 	tsdata->max_support_points = chip_data->max_support_points;
 	tsdata->drop_unused = chip_data->drop_unused;
+	if (tsdata->drop_unused) {
+		mutex_init(&tsdata->report_lock);
+		error = devm_delayed_work_autocancel(&client->dev,
+						     &tsdata->release_work,
+						     edt_ft3518_release_work);
+		if (error)
+			return error;
+	}
 
 	tsdata->vcc = devm_regulator_get(&client->dev, "vcc");
 	if (IS_ERR(tsdata->vcc))
@@ -1613,6 +1697,13 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
 		tsdata->irq_wake = device_may_wakeup(dev) &&
 				   !enable_irq_wake(client->irq);
 		return 0;
+	}
+
+	if (tsdata->drop_unused) {
+		cancel_delayed_work_sync(&tsdata->release_work);
+		mutex_lock(&tsdata->report_lock);
+		edt_ft3518_release_all(tsdata);
+		mutex_unlock(&tsdata->report_lock);
 	}
 
 	if (device_may_wakeup(dev))

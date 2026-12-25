@@ -1,0 +1,5 @@
+# Xiaomi Redmi Note 11 Pro+ 5G
+name='Xiaomi Redmi Note 11 Pro+ 5G'
+vendor=mediatek
+soc=mt6877
+boot=android-v2

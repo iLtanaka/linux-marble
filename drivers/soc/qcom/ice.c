@@ -16,6 +16,8 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_opp.h>
+#include <linux/property.h>
 #include <linux/xarray.h>
 
 #include <linux/firmware/qcom/qcom_scm.h>
@@ -110,6 +112,8 @@ struct qcom_ice {
 
 	struct clk *core_clk;
 	struct clk *iface_clk;
+	/* Core clock rate and voltage in use, 0 without an OPP table */
+	unsigned long core_rate;
 	bool use_hwkm;
 	bool hwkm_init_complete;
 	u8 hwkm_version;
@@ -310,10 +314,57 @@ int qcom_ice_enable(struct qcom_ice *ice)
 }
 EXPORT_SYMBOL_GPL(qcom_ice_enable);
 
+/**
+ * qcom_ice_scale_clk() - Follow the storage controller's clock
+ * @ice: ICE driver data
+ * @freq: rate of the storage controller's core clock, in Hz
+ *
+ * Run ICE at the lowest rate of its OPP table that is not below @freq, or at
+ * the highest one, and vote for the voltage that rate needs. ICE computes
+ * wrong data without an error when its voltage is too low for its clock.
+ *
+ * Does nothing when the devicetree gives ICE no OPP table.
+ *
+ * Return: 0 on success; -errno on failure, with clock and voltage still
+ *	   matching.
+ */
+int qcom_ice_scale_clk(struct qcom_ice *ice, unsigned long freq)
+{
+	struct dev_pm_opp *opp;
+	int err;
+
+	if (!ice->core_rate)
+		return 0;
+
+	opp = dev_pm_opp_find_freq_ceil(ice->dev, &freq);
+	if (opp == ERR_PTR(-ERANGE)) {
+		freq = ULONG_MAX;
+		opp = dev_pm_opp_find_freq_floor(ice->dev, &freq);
+	}
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	dev_pm_opp_put(opp);
+
+	err = dev_pm_opp_set_rate(ice->dev, freq);
+	if (err)
+		return err;
+
+	ice->core_rate = freq;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_ice_scale_clk);
+
 int qcom_ice_resume(struct qcom_ice *ice)
 {
 	struct device *dev = ice->dev;
 	int err;
+
+	/* The voltage comes back before the clock runs. */
+	err = qcom_ice_scale_clk(ice, ice->core_rate);
+	if (err) {
+		dev_err(dev, "Failed to vote for the core voltage: %d\n", err);
+		return err;
+	}
 
 	err = clk_prepare_enable(ice->core_clk);
 	if (err) {
@@ -336,6 +387,10 @@ int qcom_ice_suspend(struct qcom_ice *ice)
 	clk_disable_unprepare(ice->iface_clk);
 	clk_disable_unprepare(ice->core_clk);
 	ice->hwkm_init_complete = false;
+
+	/* Drop the voltage vote and keep the rate for resume. */
+	if (ice->core_rate)
+		return dev_pm_opp_set_rate(ice->dev, 0);
 
 	return 0;
 }
@@ -733,11 +788,41 @@ struct qcom_ice *devm_of_qcom_ice_get(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(devm_of_qcom_ice_get);
 
+/*
+ * The bootloader leaves the core clock at some rate without a voltage vote of
+ * ours. Start at the highest rate, with its voltage, until the storage
+ * controller scales.
+ */
+static int qcom_ice_init_opp(struct qcom_ice *ice)
+{
+	struct device *dev = ice->dev;
+	int err;
+
+	if (!device_property_present(dev, "operating-points-v2"))
+		return 0;
+
+	err = devm_pm_opp_set_clkname(dev, "core");
+	if (err)
+		return dev_err_probe(dev, err, "Failed to set the OPP clock\n");
+
+	err = devm_pm_opp_of_add_table(dev);
+	if (err)
+		return dev_err_probe(dev, err, "Failed to add the OPP table\n");
+
+	ice->core_rate = ULONG_MAX;
+	err = qcom_ice_scale_clk(ice, ULONG_MAX);
+	if (err)
+		return dev_err_probe(dev, err, "Failed to set the core clock\n");
+
+	return 0;
+}
+
 static int qcom_ice_probe(struct platform_device *pdev)
 {
 	unsigned long phandle = pdev->dev.of_node->phandle;
 	struct qcom_ice *engine;
 	void __iomem *base;
+	int err;
 
 	guard(mutex)(&ice_mutex);
 
@@ -754,6 +839,13 @@ static int qcom_ice_probe(struct platform_device *pdev)
 		/* Store the error pointer for devm_of_qcom_ice_get() */
 		xa_store(&ice_handles, phandle, engine, GFP_KERNEL);
 		return PTR_ERR(engine);
+	}
+
+	err = qcom_ice_init_opp(engine);
+	if (err) {
+		/* Store the error pointer for devm_of_qcom_ice_get() */
+		xa_store(&ice_handles, phandle, ERR_PTR(err), GFP_KERNEL);
+		return err;
 	}
 
 	xa_store(&ice_handles, phandle, engine, GFP_KERNEL);

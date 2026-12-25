@@ -27,6 +27,13 @@
 #define KICKOFF_TIMEOUT_MS		84
 #define KICKOFF_TIMEOUT_JIFFIES		msecs_to_jiffies(KICKOFF_TIMEOUT_MS)
 
+/*
+ * How long a command mode frame waits for the panel's TE before the tear
+ * check makes its own vsync: a TE at 30 Hz and the frame's write still
+ * fit within KICKOFF_TIMEOUT_MS.
+ */
+#define TE_WAIT_MS			60
+
 /**
  * enum dpu_enc_split_role - Role this physical encoder will play in a
  *	split-panel configuration, where one panel is master, and others slaves.

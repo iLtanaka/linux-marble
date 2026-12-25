@@ -31,6 +31,8 @@ struct msm_perfcntr_stream;
 struct msm_gpu_config {
 	const char *ioname;
 	unsigned int nr_rings;
+	/** @devfreq_polling_ms: the governor's sampling period, 0: default */
+	unsigned int devfreq_polling_ms;
 };
 
 /* So far, with hardware that I've seen to date, we can have:
@@ -151,6 +153,16 @@ struct msm_gpu_devfreq {
 	u64 busy_cycles;
 	/** @time: Time of last sampling period.  */
 	ktime_t time;
+
+	/**
+	 * @window_busy, @window_total: the last full polling window, in usec,
+	 * repeated to a governor run between polls
+	 */
+	unsigned long window_busy, window_total;
+	/** @repeated_window: the pending target was given the last window again */
+	bool repeated_window;
+	/** @governor_freq: the clock the last full window chose, without boosts */
+	unsigned long governor_freq;
 	/** @idle_time: Time of last transition to idle.  */
 	ktime_t idle_time;
 	/**
@@ -178,6 +190,9 @@ struct msm_gpu_devfreq {
 	unsigned int probe_wait;
 	/** @probe_age: windows since that step down, 0 when none is pending */
 	unsigned int probe_age;
+
+	/** @polling_ms: the governor's sampling period, 0: default */
+	unsigned int polling_ms;
 };
 
 struct msm_gpu {
@@ -542,17 +557,18 @@ msm_context_is_vmbind(struct msm_context *ctx)
  * @sched_prio: [out] the gpu scheduler priority level which the userspace
  *              priority maps to
  *
- * With drm/scheduler providing it's own level of prioritization, our total
+ * With drm/scheduler providing its own level of prioritization, our total
  * number of available priority levels is (nr_rings * NR_SCHED_PRIORITIES).
- * Each ring is associated with it's own scheduler instance.  However, our
- * UABI is that lower numerical values are higher priority.  So mapping the
- * single userspace priority level into ring_nr and sched_prio takes some
- * care.  The userspace provided priority (when a submitqueue is created)
- * is mapped to ring nr and scheduler priority as such:
+ * Each ring is associated with its own scheduler instance.  Both the MSM
+ * UABI and drm/scheduler use lower-numeric = higher-priority, so the mapping
+ * from a single userspace priority level into ring_nr and sched_prio is:
  *
  *   ring_nr    = userspace_prio / NR_SCHED_PRIORITIES
- *   sched_prio = NR_SCHED_PRIORITIES -
- *                (userspace_prio % NR_SCHED_PRIORITIES) - 1
+ *   sched_prio = (userspace_prio % NR_SCHED_PRIORITIES) + DRM_SCHED_PRIORITY_HIGH
+ *
+ * The offset by DRM_SCHED_PRIORITY_HIGH keeps the range within [HIGH..LOW],
+ * intentionally excluding DRM_SCHED_PRIORITY_KERNEL which is reserved for
+ * kernel-internal submissions.
  *
  * This allows generations without preemption (nr_rings==1) to have some
  * amount of prioritization, and provides more priority levels for gens
@@ -567,16 +583,11 @@ static inline int msm_gpu_convert_priority(struct msm_gpu *gpu, int prio,
 
 	rn = div_u64_rem(prio, NR_SCHED_PRIORITIES, &sp);
 
-	/* invert sched priority to map to higher-numeric-is-higher-
-	 * priority convention
-	 */
-	sp = NR_SCHED_PRIORITIES - sp - 1;
-
 	if (rn >= gpu->nr_rings)
 		return -EINVAL;
 
 	*ring_nr = rn;
-	*sched_prio = sp;
+	*sched_prio = sp + DRM_SCHED_PRIORITY_HIGH;
 
 	return 0;
 }
@@ -757,6 +768,7 @@ void msm_devfreq_cleanup(struct msm_gpu *gpu);
 void msm_devfreq_resume(struct msm_gpu *gpu);
 void msm_devfreq_suspend(struct msm_gpu *gpu);
 void msm_devfreq_boost(struct msm_gpu *gpu, unsigned factor);
+void msm_devfreq_boost_step(struct msm_gpu *gpu);
 void msm_devfreq_active(struct msm_gpu *gpu);
 void msm_devfreq_idle(struct msm_gpu *gpu);
 

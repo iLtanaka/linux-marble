@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/onnn,lc898217xc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ON Semiconductor LC898217XC voice coil lens driver
+
+maintainers:
+  - Denial OS <dev@denialwm.org>
+
+properties:
+  compatible:
+    const: onnn,lc898217xc
+
+  reg:
+    maxItems: 1
+
+  nvmem-cells:
+    description: Macro and infinity positions as two little-endian 16-bit values.
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: focus
+
+  vdd-supply:
+    description: Lens actuator power supply.
+
+  vana-supply:
+    description: Separate analogue supply on dual-rail modules.
+
+required:
+  - compatible
+  - reg
+  - vdd-supply
+
+oneOf:
+  - required: [ vana-supply ]
+  - required: [ nvmem-cells, nvmem-cell-names ]
+
+dependencies:
+  nvmem-cells: [ nvmem-cell-names ]
+  nvmem-cell-names: [ nvmem-cells ]
+
+additionalProperties: false
+...

@@ -27,10 +27,11 @@ description: |
       into the internal FIFO memory of the haptics module and continuously
       replenished via the FIFO-empty IRQ until all samples have been played.
       An 8K-byte FIFO memory bank is available in the HAP530_HV haptics module,
-      and a 2K-byte one in the HAP525_HV haptics module of the PM8550B PMIC,
-      shared between the FIFO and PAT_MEM play modes. The memory partition
-      between the two modes is configurable via registers, and FIFO mode always
-      uses the 1st partition starting from offset 0.
+      a 2K-byte one in the HAP525_HV haptics module of the PM8550B PMIC, shared
+      between the FIFO and PAT_MEM play modes, and a fixed 640-byte FIFO in the
+      HAP520_HV haptics module of the PM8350B PMIC. Where shared, the memory
+      partition between the two modes is configurable via registers, and FIFO
+      mode always uses the 1st partition starting from offset 0.
 
     PAT_MEM: This mode is very similar to FIFO streaming mode but without the
       data refilling capability. It is designed mainly for short, latency-critical

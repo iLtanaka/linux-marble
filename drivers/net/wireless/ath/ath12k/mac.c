@@ -3920,6 +3920,47 @@ static int ath12k_mac_peer_assoc(struct ath12k *ar,
 	return 0;
 }
 
+/* A station's limit comes from its access point (Power Constraint, Country) or
+ * from the user and applies to that link only. The vendor driver writes the
+ * radio-wide TXPOWER_LIMIT2G/5G once at start and gives a station's limit to
+ * its vdev; writing the pdev limits after the association broke the link on
+ * WCN7860. 6 GHz goes through WMI_VDEV_SET_TPC_POWER_CMDID at vdev start
+ * instead.
+ *
+ * Returns false when the pdev limits apply to this vdev.
+ */
+static bool ath12k_mac_sta_set_txpower(struct ath12k *ar,
+				       struct ath12k_link_vif *arvif,
+				       struct ieee80211_bss_conf *info)
+{
+	struct ath12k_vif *ahvif = arvif->ahvif;
+	struct cfg80211_chan_def def;
+	int txpower = info->txpower;
+	int ret;
+
+	if (ahvif->vdev_type != WMI_VDEV_TYPE_STA ||
+	    ath12k_mac_vif_link_chan(ath12k_ahvif_to_vif(ahvif),
+				     arvif->link_id, &def) ||
+	    def.chan->band == NL80211_BAND_6GHZ)
+		return false;
+
+	/* Without a limit, replace an earlier one */
+	if (txpower <= 0 || txpower == INT_MAX)
+		txpower = def.chan->max_reg_power;
+
+	/* Keep this link out of the pdev limit of other vdevs */
+	arvif->txpower = NL80211_TX_POWER_AUTOMATIC;
+
+	ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
+					    WMI_VDEV_PARAM_TX_PWRLIMIT,
+					    txpower);
+	if (ret)
+		ath12k_warn(ar->ab, "failed to set vdev %d tx power limit %d: %d\n",
+			    arvif->vdev_id, txpower, ret);
+
+	return true;
+}
+
 static void ath12k_bss_assoc(struct ath12k *ar,
 			     struct ath12k_link_vif *arvif,
 			     struct ieee80211_bss_conf *bss_conf)
@@ -4035,6 +4076,11 @@ static void ath12k_bss_assoc(struct ath12k *ar,
 
 	arvif->is_up = true;
 	arvif->rekey_data.enable_offload = false;
+
+	/* The vdev is new on each connection, and mac80211 reports the limit
+	 * only when it changes.
+	 */
+	ath12k_mac_sta_set_txpower(ar, arvif, bss_conf);
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
 		   "mac vdev %d up (associated) bssid %pM aid %d\n",
@@ -5089,8 +5135,10 @@ skip_vdev_up:
 		ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac vdev_id %i txpower %d\n",
 			   arvif->vdev_id, info->txpower);
 
-		arvif->txpower = info->txpower;
-		ath12k_mac_txpower_recalc(ar);
+		if (!ath12k_mac_sta_set_txpower(ar, arvif, info)) {
+			arvif->txpower = info->txpower;
+			ath12k_mac_txpower_recalc(ar);
+		}
 	}
 
 	if (changed & BSS_CHANGED_MCAST_RATE &&
@@ -5920,6 +5968,9 @@ abort:
 				continue;
 
 			ar = arvif->ar;
+			if (!ar)
+				continue;
+
 			if (ar->scan.arvif == arvif) {
 				wiphy_work_cancel(hw->wiphy, &ar->scan.vdev_clean_wk);
 				spin_lock_bh(&ar->data_lock);
@@ -10725,7 +10776,10 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
 		break;
 	}
 
-	if (link_conf)
+	/* A station's limit is set on its vdev once the access point is known.
+	 * Until then link_conf may still hold the previous one's.
+	 */
+	if (link_conf && ahvif->vdev_type != WMI_VDEV_TYPE_STA)
 		arvif->txpower = link_conf->txpower;
 	else
 		arvif->txpower = NL80211_TX_POWER_AUTOMATIC;

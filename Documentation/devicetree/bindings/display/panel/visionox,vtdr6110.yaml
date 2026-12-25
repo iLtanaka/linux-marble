@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/visionox,vtdr6110.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Visionox VTDR6110C AMOLED DSI panel
+
+maintainers:
+  - Pol Hernandez <kaulfield@protonmail.com>
+
+description:
+  A 1080x2400 AMOLED video mode panel on four DSI lanes, as in the Motorola
+  Moto G42. Its 5 V boost converter is switched by a GPIO.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: visionox,vtdr6110
+
+  reg:
+    maxItems: 1
+    description: DSI virtual channel
+
+  vddio-supply: true
+  enable-gpios:
+    description: Enable of the panel's 5 V boost converter
+  port: true
+  reset-gpios: true
+
+required:
+  - compatible
+  - reg
+  - vddio-supply
+  - reset-gpios
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        panel@0 {
+            compatible = "visionox,vtdr6110";
+            reg = <0>;
+
+            vddio-supply = <&pm6125_l9>;
+            reset-gpios = <&tlmm 82 GPIO_ACTIVE_LOW>;
+            enable-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+
+            port {
+                panel0_in: endpoint {
+                    remote-endpoint = <&dsi0_out>;
+                };
+            };
+        };
+    };
+...

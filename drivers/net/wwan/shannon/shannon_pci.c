@@ -39,7 +39,8 @@
  * Lay the shared memory out for the boot loader. This happens before the
  * link comes up: the boot loader looks at it as soon as it is on the link.
  */
-void shannon_shm_boot_init(void __iomem *shm, const struct shannon_handover *hb)
+void shannon_shm_boot_init(void __iomem *shm, const struct shannon_handover *hb,
+			   bool pcie_boot)
 {
 	int i;
 
@@ -50,7 +51,7 @@ void shannon_shm_boot_init(void __iomem *shm, const struct shannon_handover *hb)
 		writel(0, shm + SHM_RAW_PTR + 4 * i);
 	}
 
-	writel(SHM_SRINFO, shm + SHM_SRINFO_OFF);
+	writel(pcie_boot ? SZ_4M : SHM_SRINFO, shm + SHM_SRINFO_OFF);
 	writel(SHM_CAP, shm + SHM_CAP_OFF);
 	for (i = 0; i < SHM_CAP_LEN; i += 4)
 		writel(0, shm + SHM_CAP + i);
@@ -169,6 +170,14 @@ void shannon_pci_link_restored(struct pci_dev *pdev)
 	local_bh_disable();
 	shannon_net_kick(sp);
 	local_bh_enable();
+}
+
+void shannon_rom_start(struct pci_dev *pdev)
+{
+	struct shannon_pci *sp = pci_get_drvdata(pdev);
+
+	shannon_net_s5300(sp);
+	shannon_ring_db(sp, 0);
 }
 
 static void shannon_send_cmd(struct shannon_pci *sp, u32 cmd)

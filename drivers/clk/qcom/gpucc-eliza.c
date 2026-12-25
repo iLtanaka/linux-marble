@@ -6,6 +6,7 @@
 #include <linux/clk-provider.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,eliza-gpucc.h>
@@ -592,11 +593,17 @@ static int gpu_cc_eliza_probe(struct platform_device *pdev)
 	return qcom_cc_probe(pdev, &gpu_cc_eliza_desc);
 }
 
+static const struct dev_pm_ops gpu_cc_eliza_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+				 pm_runtime_force_resume)
+};
+
 static struct platform_driver gpu_cc_eliza_driver = {
 	.probe = gpu_cc_eliza_probe,
 	.driver = {
 		.name = "gpucc-eliza",
 		.of_match_table = gpu_cc_eliza_match_table,
+		.pm = pm_sleep_ptr(&gpu_cc_eliza_pm_ops),
 	},
 };
 

@@ -911,6 +911,9 @@ void mt7921_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 		mvif->wep_sta = NULL;
 		mvif->roc_join_held = false;
+#ifdef CONFIG_PM
+		mvif->rekey_valid = false;
+#endif
 		ewma_rssi_init(&mvif->bss_conf.rssi);
 		if (!sta->tdls)
 			mt7921_mcu_add_bss(dev, vif, NULL, false);
@@ -1182,6 +1185,8 @@ static int mt7921_resume(struct ieee80211_hw *hw)
 	set_bit(MT76_STATE_RUNNING, &phy->mt76->state);
 	ieee80211_iterate_active_interfaces_mtx(hw,
 						IEEE80211_IFACE_ITER_RESUME_ALL,
+						dev->fw_legacy_cmd ?
+						mt7921_mcu_set_suspend_iter :
 						mt76_connac_mcu_set_suspend_iter,
 						&dev->mphy);
 
@@ -1198,9 +1203,18 @@ static void mt7921_set_rekey_data(struct ieee80211_hw *hw,
 				  struct cfg80211_gtk_rekey_data *data)
 {
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 
 	mt792x_mutex_acquire(dev);
-	mt76_connac_mcu_update_gtk_rekey(hw, vif, data);
+	if (dev->fw_legacy_cmd) {
+		memcpy(mvif->rekey_kek, data->kek, NL80211_KEK_LEN);
+		memcpy(mvif->rekey_kck, data->kck, NL80211_KCK_LEN);
+		memcpy(mvif->rekey_replay_ctr, data->replay_ctr,
+		       NL80211_REPLAY_CTR_LEN);
+		mvif->rekey_valid = true;
+	} else {
+		mt76_connac_mcu_update_gtk_rekey(hw, vif, data);
+	}
 	mt792x_mutex_release(dev);
 }
 #endif /* CONFIG_PM */
@@ -1267,6 +1281,16 @@ static void mt7921_ipv6_addr_change(struct ieee80211_hw *hw,
 			break;
 	}
 	read_unlock_bh(&idev->lock);
+
+	if (dev->fw_legacy_cmd) {
+		spin_lock_bh(&dev->mt76.lock);
+		if (idx)
+			memcpy(mvif->ipv6_addrs, ns_addrs,
+			       idx * sizeof(ns_addrs[0]));
+		mvif->ipv6_addr_cnt = idx;
+		spin_unlock_bh(&dev->mt76.lock);
+		return;
+	}
 
 	if (!idx)
 		return;

@@ -568,6 +568,11 @@ exit:
 }
 
 
+static u32 dpu_hw_ctl_get_active_dsc(struct dpu_hw_ctl *ctx)
+{
+	return DPU_REG_READ(&ctx->hw, CTL_DSC_ACTIVE);
+}
+
 static void dpu_hw_ctl_intf_cfg_v1(struct dpu_hw_ctl *ctx,
 		struct dpu_hw_intf_cfg *cfg)
 {
@@ -832,6 +837,7 @@ struct dpu_hw_ctl *dpu_hw_ctl_init(struct drm_device *dev,
 
 	if (mdss_ver->core_major_ver >= 5) {
 		c->ops.trigger_flush = dpu_hw_ctl_trigger_flush_v1;
+		c->ops.get_active_dsc = dpu_hw_ctl_get_active_dsc;
 		c->ops.setup_intf_cfg = dpu_hw_ctl_intf_cfg_v1;
 		c->ops.reset_intf_cfg = dpu_hw_ctl_reset_intf_cfg_v1;
 		c->ops.update_pending_flush_intf =

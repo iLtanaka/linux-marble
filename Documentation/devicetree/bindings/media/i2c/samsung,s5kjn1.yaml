@@ -52,6 +52,18 @@ properties:
   vddio-supply:
     description: Digital I/O voltage supply, 1.8 volts.
 
+  eeprom-size:
+    description:
+      Size of the module EEPROM in bytes. When present, the driver exposes it
+      through an NVMEM provider.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  eeprom-address:
+    description:
+      I2C address of the module EEPROM. Required with eeprom-size.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 127
+
   port:
     $ref: /schemas/graph.yaml#/$defs/port-base
     additionalProperties: false

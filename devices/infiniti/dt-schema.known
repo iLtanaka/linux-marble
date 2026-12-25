@@ -1,0 +1,12 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+#
+# chosen/fdt-handoff: the perpetua boot handoff node, on every device (see
+#   devices/ai2202, hawao, lemonade); no binding for it yet.
+# simple-framebuffer required-opps: holds the MMCX level for the splash
+#   until msm takes over; simple-framebuffer.yaml has no OPP property.
+# imem modem-tables@3000: the IPA modem tables region from kaanapali.dtsi,
+#   shared by every Kaanapali board; sram.yaml wants an *sram@ name.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'
+framebuffer@fc800000 (simple-framebuffer): 'required-opps' does not match any of the regexes: '^[a-zA-Z0-9-]+-supply$', '^pinctrl-[0-9]+$'
+sram@14680000 (qcom,kaanapali-imem): 'modem-tables@3000' does not match any of the regexes: '^([a-z0-9]+-)*sram(-section)?@[a-f0-9]+$', '^pinctrl-[0-9]+$'

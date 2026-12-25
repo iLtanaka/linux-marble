@@ -36,6 +36,10 @@ properties:
       - qcom,sm8750-cambistmclkcc
       - qcom,sm8750-camcc
 
+  interconnects:
+    maxItems: 1
+    description: Interconnect path used to vote the camera NoC.
+
   clocks:
     items:
       - description: Camera AHB clock from GCC

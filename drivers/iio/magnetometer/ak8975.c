@@ -25,6 +25,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/time.h>
 #include <linux/types.h>
+#include <linux/unaligned.h>
 #include <linux/wait.h>
 
 #include <asm/byteorder.h>
@@ -84,6 +85,7 @@
  */
 #define AK09912_REG_WIA1		0x00
 #define AK09912_REG_WIA2		0x01
+#define AK09919_DEVICE_ID		0x0E
 #define AK09918_DEVICE_ID		0x0C
 #define AK09916_DEVICE_ID		0x09
 #define AK09912_DEVICE_ID		0x04
@@ -202,6 +204,15 @@ static long ak09912_raw_to_gauss(u16 data)
 	return (((long)data + 128) * 1500) / 256;
 }
 
+/*
+ * AK09919 has no fuse ROM sensitivity adjustment; sensitivity is fixed at
+ * 0.15 uT/LSB (1500 micro-Gauss/LSB).
+ */
+static long ak09919_raw_to_gauss(u16 data)
+{
+	return 1500;
+}
+
 /* Compatible Asahi Kasei Compass parts */
 enum asahi_compass_chipset {
 	AK8975,
@@ -210,6 +221,7 @@ enum asahi_compass_chipset {
 	AK09912,
 	AK09916,
 	AK09918,
+	AK09919,
 };
 
 enum ak_ctrl_reg_addr {
@@ -241,6 +253,8 @@ struct ak_def {
 	enum asahi_compass_chipset type;
 	long (*raw_to_gauss)(u16 data);
 	u16 range;
+	bool big_endian;
+	bool no_fuse_rom;
 	u8 ctrl_regs[REGS_END];
 	u8 ctrl_masks[MASK_END];
 	u8 ctrl_modes[MODE_END];
@@ -400,6 +414,33 @@ static const struct ak_def ak_def_array[] = {
 			AK09912_REG_HXL,
 			AK09912_REG_HYL,
 			AK09912_REG_HZL},
+	},
+	[AK09919] = {
+		.type = AK09919,
+		.raw_to_gauss = ak09919_raw_to_gauss,
+		.range = 32752,
+		.big_endian = true,
+		.no_fuse_rom = true,
+		.ctrl_regs = {
+			AK09912_REG_ST1,
+			AK09912_REG_ST2,
+			AK09912_REG_CNTL2,
+			AK09912_REG_ASAX,
+			AK09912_MAX_REGS},
+		.ctrl_masks = {
+			AK09912_REG_ST1_DRDY_MASK,
+			AK09912_REG_ST2_HOFL_MASK,
+			0,
+			AK09912_REG_CNTL2_MODE_MASK},
+		.ctrl_modes = {
+			AK09912_REG_CNTL_MODE_POWER_DOWN,
+			AK09912_REG_CNTL_MODE_ONCE,
+			AK09912_REG_CNTL_MODE_SELF_TEST,
+			AK09912_REG_CNTL_MODE_FUSE_ROM},
+		.data_regs = {
+			AK09912_REG_HXL,
+			AK09912_REG_HYL,
+			AK09912_REG_HZL},
 	}
 };
 
@@ -526,6 +567,10 @@ static int ak8975_who_i_am(const struct ak8975_data *data,
 		if (wia_val[1] == AK09918_DEVICE_ID)
 			return 0;
 		break;
+	case AK09919:
+		if (wia_val[1] == AK09919_DEVICE_ID)
+			return 0;
+		break;
 	}
 
 	dev_info(&client->dev, "Device ID %x is unknown.\n", wia_val[1]);
@@ -607,28 +652,30 @@ static int ak8975_setup(struct ak8975_data *data)
 	struct i2c_client *client = data->client;
 	int ret;
 
-	/* Write the fused rom access mode. */
-	ret = ak8975_set_mode(data, FUSE_ROM);
-	if (ret < 0) {
-		dev_err(&client->dev, "Error in setting fuse access mode\n");
-		return ret;
+	if (!data->def->no_fuse_rom) {
+		/* Write the fused rom access mode. */
+		ret = ak8975_set_mode(data, FUSE_ROM);
+		if (ret < 0) {
+			dev_err(&client->dev, "Error in setting fuse access mode\n");
+			return ret;
+		}
+
+		/* Get asa data and store in the device data. */
+		ret = i2c_smbus_read_i2c_block_data_or_emulated(client,
+								data->def->ctrl_regs[ASA_BASE],
+								sizeof(data->asa),
+								data->asa);
+		if (ret < 0) {
+			dev_err(&client->dev, "Not able to read asa data\n");
+			return ret;
+		}
+		if (ret != sizeof(data->asa)) {
+			dev_err(&client->dev, "Error reading asa data\n");
+			return -EIO;
+		}
 	}
 
-	/* Get asa data and store in the device data. */
-	ret = i2c_smbus_read_i2c_block_data_or_emulated(client,
-							data->def->ctrl_regs[ASA_BASE],
-							sizeof(data->asa),
-							data->asa);
-	if (ret < 0) {
-		dev_err(&client->dev, "Not able to read asa data\n");
-		return ret;
-	}
-	if (ret != sizeof(data->asa)) {
-		dev_err(&client->dev, "Error reading asa data\n");
-		return -EIO;
-	}
-
-	/* After reading fuse ROM data set power-down mode */
+	/* Set power-down mode */
 	ret = ak8975_set_mode(data, POWER_DOWN);
 	if (ret < 0) {
 		dev_err(&client->dev, "Error in setting power-down mode\n");
@@ -745,7 +792,8 @@ static int ak8975_read_axis(struct iio_dev *indio_dev, int index, int *val)
 	struct ak8975_data *data = iio_priv(indio_dev);
 	const struct i2c_client *client = data->client;
 	const struct ak_def *def = data->def;
-	__le16 rval;
+	u8 rval[2];
+	s16 raw;
 	int ret;
 
 	pm_runtime_get_sync(&data->client->dev);
@@ -759,7 +807,7 @@ static int ak8975_read_axis(struct iio_dev *indio_dev, int index, int *val)
 	ret = i2c_smbus_read_i2c_block_data_or_emulated(client,
 							def->data_regs[index],
 							sizeof(rval),
-							(u8 *)&rval);
+							rval);
 	if (ret < 0)
 		goto exit;
 	if (ret != sizeof(rval)) {
@@ -786,7 +834,8 @@ static int ak8975_read_axis(struct iio_dev *indio_dev, int index, int *val)
 	pm_runtime_put_autosuspend(&data->client->dev);
 
 	/* Swap bytes and convert to valid range. */
-	*val = clamp_t(s16, le16_to_cpu(rval), -def->range, def->range);
+	raw = def->big_endian ? get_unaligned_be16(rval) : get_unaligned_le16(rval);
+	*val = clamp_t(s16, raw, -def->range, def->range);
 
 	return IIO_VAL_INT;
 
@@ -863,8 +912,8 @@ static void ak8975_fill_buffer(struct iio_dev *indio_dev)
 	struct ak8975_data *data = iio_priv(indio_dev);
 	const struct i2c_client *client = data->client;
 	const struct ak_def *def = data->def;
-	int ret;
-	__le16 fval[3];
+	int i, ret;
+	u8 fval[6];
 
 	mutex_lock(&data->lock);
 
@@ -879,7 +928,7 @@ static void ak8975_fill_buffer(struct iio_dev *indio_dev)
 	ret = i2c_smbus_read_i2c_block_data_or_emulated(client,
 							def->data_regs[0],
 							sizeof(fval),
-							(u8 *)fval);
+							fval);
 	if (ret < 0)
 		goto unlock;
 	if (ret != sizeof(fval))
@@ -888,9 +937,13 @@ static void ak8975_fill_buffer(struct iio_dev *indio_dev)
 	mutex_unlock(&data->lock);
 
 	/* Clamp to valid range. */
-	data->scan.channels[0] = clamp_t(s16, le16_to_cpu(fval[0]), -def->range, def->range);
-	data->scan.channels[1] = clamp_t(s16, le16_to_cpu(fval[1]), -def->range, def->range);
-	data->scan.channels[2] = clamp_t(s16, le16_to_cpu(fval[2]), -def->range, def->range);
+	for (i = 0; i < 3; i++) {
+		s16 raw = def->big_endian ?
+			  get_unaligned_be16(&fval[i * 2]) :
+			  get_unaligned_le16(&fval[i * 2]);
+
+		data->scan.channels[i] = clamp_t(s16, raw, -def->range, def->range);
+	}
 
 	iio_push_to_buffers_with_ts(indio_dev, &data->scan, sizeof(data->scan),
 				    iio_get_time_ns(indio_dev));
@@ -1138,6 +1191,7 @@ static const struct i2c_device_id ak8975_id[] = {
 	{ .name = "ak09912", .driver_data = (kernel_ulong_t)&ak_def_array[AK09912] },
 	{ .name = "ak09916", .driver_data = (kernel_ulong_t)&ak_def_array[AK09916] },
 	{ .name = "ak09918", .driver_data = (kernel_ulong_t)&ak_def_array[AK09918] },
+	{ .name = "ak09919", .driver_data = (kernel_ulong_t)&ak_def_array[AK09919] },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, ak8975_id);
@@ -1153,6 +1207,7 @@ static const struct of_device_id ak8975_of_match[] = {
 	{ .compatible = "ak09912", .data = &ak_def_array[AK09912] },
 	{ .compatible = "asahi-kasei,ak09916", .data = &ak_def_array[AK09916] },
 	{ .compatible = "asahi-kasei,ak09918", .data = &ak_def_array[AK09918] },
+	{ .compatible = "asahi-kasei,ak09919", .data = &ak_def_array[AK09919] },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ak8975_of_match);

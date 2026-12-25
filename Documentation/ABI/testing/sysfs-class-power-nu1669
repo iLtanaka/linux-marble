@@ -1,0 +1,80 @@
+What:		/sys/class/power_supply/nu1669-wireless/tx_enable
+Date:		January 2027
+KernelVersion:	7.5
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Transmit power through the wireless charging coil to another
+		device laid on the back of the phone. Present only where the
+		board supplies the coil.
+
+		Writing 1 starts the transmitter, which pings for a receiver
+		and powers it once found; writing 0 stops it. Starting fails
+		with EBUSY while the phone lies on a charging pad, with
+		ENODEV after the driver went away, and with the error of the
+		coil supply when it refuses: on OnePlus Kaanapali boards EBUSY
+		while a USB source or USB OTG is attached and ERANGE while the
+		battery is too weak or too warm. A start that fails once the
+		supply is on stops with the reason "fault".
+
+		The driver stops the transmitter on its own as well: see
+		tx_stop_reason. Each start and stop sends a change uevent.
+		While the transmitter runs, the system does not suspend and
+		the power supply reads offline.
+
+		Access: Read, Write
+
+		Valid values: 0, 1
+
+What:		/sys/class/power_supply/nu1669-wireless/tx_state
+Date:		January 2027
+KernelVersion:	7.5
+Contact:	linux-pm@vger.kernel.org
+Description:
+		State of the transmitter: off, ping (looking for a receiver)
+		or transfer (powering one). A change sends a change uevent.
+
+		Access: Read
+
+		Valid values: "off", "ping", "transfer"
+
+What:		/sys/class/power_supply/nu1669-wireless/tx_stop_reason
+Date:		January 2027
+KernelVersion:	7.5
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Why the transmitter last stopped:
+
+		none:     it has not stopped since it last started
+		user:     tx_enable was written 0, the system shuts down or
+			  the driver is unbound
+		idle:     no receiver for tx_idle_timeout seconds
+		receiver: the receiver ended the transfer
+		supply:   the coil supply stopped, for a USB source, USB OTG,
+			  the battery or the charger firmware
+		thermal:  the chip reached its temperature limit
+		fault:    the chip did not start, or reported a fault:
+			  over-current, over- or under-voltage, a foreign
+			  object, over-temperature or another transmitter's
+			  field
+
+		Access: Read
+
+What:		/sys/class/power_supply/nu1669-wireless/tx_idle_timeout
+Date:		January 2027
+KernelVersion:	7.5
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Seconds the transmitter pings without a receiver before it
+		stops, 0 to ping until stopped. Default 90, at most 3600.
+
+		Access: Read, Write
+
+What:		/sys/class/power_supply/nu1669-wireless/tx_power_now
+Date:		January 2027
+KernelVersion:	7.5
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Power the transmitter takes from its supply, in microwatts,
+		updated every second; 0 while off.
+
+		Access: Read

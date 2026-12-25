@@ -824,6 +824,18 @@ config DRM_PANEL_ONEPLUS_ASTON_AA551
 	  keeps the phone's Pixelworks Iris7P display processor, through
 	  which the panel is connected, in its analog bypass.
 
+config DRM_PANEL_ONEPLUS_INFINITI_AA601
+	tristate "OnePlus AA601 P-7-A0020 DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y here if you want to enable support for the OnePlus AA601
+	  P-7-A0020 1272x2772 AMOLED DSI command mode panel with Display
+	  Stream Compression, found in the OnePlus 15.
+
 config DRM_PANEL_ORISETECH_OTA5601A
         tristate "Orise Technology ota5601a RGB/SPI panel"
         depends on SPI
@@ -982,6 +994,29 @@ config DRM_PANEL_RONBO_RB070D30
 	  Say Y here if you want to enable support for Ronbo Electronics
 	  RB070D30 1024x600 DSI panel.
 
+config DRM_PANEL_SAMSUNG_AMB655UV01
+	tristate "Samsung AMB655UV01 DSI command mode panel"
+	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y or M here to enable support for the Samsung AMB655UV01
+	  1080x2400 AMOLED panel found in the OnePlus 8. It uses Display
+	  Stream Compression over a four-lane MIPI DSI link.
+	  The module is called panel-samsung-amb655uv01.
+
+config DRM_PANEL_SAMSUNG_AMB655X
+	tristate "Samsung AMB655X DSI command mode panel"
+	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y or M here to enable support for the Samsung AMB655X
+	  6.55-inch 1080x2400 command mode AMOLED panel found in the
+	  OnePlus 9. It uses Display Stream Compression over MIPI DSI.
+	  The panel supports 120 Hz with a four-lane DSI link.
+	  The module is called panel-samsung-amb655x.
+
 config DRM_PANEL_SAMSUNG_AMS581VF01
 	tristate "Samsung AMS581VF01 panel"
 	depends on OF
@@ -990,6 +1025,19 @@ config DRM_PANEL_SAMSUNG_AMS581VF01
 	help
 	  Say Y or M here if you want to enable support for the
 	  Samsung AMS581VF01 FHD Plus (2340x1080@60Hz) CMD mode panel.
+
+config DRM_PANEL_SAMSUNG_AMS592YP01
+	tristate "Samsung AMS592YP01 panel"
+	depends on OF && GPIOLIB
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y or M here to enable the Samsung AMS592YP01 1080x2400
+	  120 Hz command mode OLED panel found in the ASUS Zenfone 9.
+	  This panel uses four MIPI DSI data lanes and VESA DSC 1.1
+	  compression, with brightness controlled through DCS.
 
 config DRM_PANEL_SAMSUNG_AMS639RQ08
 	tristate "Samsung AMS639RQ08 panel"
@@ -1112,7 +1160,20 @@ config DRM_PANEL_SAMSUNG_S6E3FC3
 	  in DSI command mode, as found in the Google Pixel 6. The panel
 	  is taken over in the state the bootloader leaves it in.
 
-	  If M is selected the module will be called panel-samsung-s6e3fc3.
+config DRM_PANEL_SAMSUNG_S6E3HC4
+	tristate "Samsung S6E3HC4 DSI command-mode panel (Google Pixel 7 Pro)"
+	depends on GPIOLIB
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DP_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y or M here if you want to enable support for the
+	  Samsung S6E3HC4 DDIC and the 1440x3120 AMOLED panel it drives
+	  in DSI command mode, as found in the Google Pixel 7 Pro.
+
+	  If M is selected the module will be called panel-samsung-s6e3hc4.
 
 config DRM_PANEL_SAMSUNG_S6E3FC2X01
 	tristate "Samsung S6E3FC2X01 DSI panel controller"
@@ -1518,6 +1579,16 @@ config DRM_PANEL_VISIONOX_RM692E5
 	  display panels, such as the one found in the Nothing Phone (1)
 	  smartphone.
 
+config DRM_PANEL_VISIONOX_VTDR6110
+	tristate "Visionox VTDR6110C"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to enable support for the Visionox
+	  VTDR6110C 1080x2400 AMOLED video mode DSI panel, used in the
+	  Motorola Moto G42.
+
 config DRM_PANEL_VISIONOX_VTDR6130
 	tristate "Visionox VTDR6130"
 	depends on OF
@@ -1552,6 +1623,16 @@ config DRM_PANEL_XIAOMI_M16T_36_02_0A
 	  1080x2400 AMOLED panel with a Novatek controller, driven over
 	  one DSI link in video mode with Display Stream Compression at
 	  60 or 120 Hz.
+
+config DRM_PANEL_XIAOMI_PISSARRO_K16
+	tristate "Xiaomi Redmi Note 11 Pro+ 5G (K16) AMOLED DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to enable support for the 1080x2400
+	  video-mode AMOLED DSI panel used in the Xiaomi Redmi Note 11
+	  Pro+ 5G (pissarro).
 
 config DRM_PANEL_XIAOMI_PUDDING_P3
 	tristate "Xiaomi 17 P3 42 02 0a AMOLED DSI panel"

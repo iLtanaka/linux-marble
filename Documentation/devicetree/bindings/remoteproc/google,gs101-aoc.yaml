@@ -19,18 +19,23 @@ description:
 
 properties:
   compatible:
-    const: google,gs101-aoc
+    enum:
+      - google,gs101-aoc
+      - google,gs201-aoc
 
   reg:
-    items:
-      - description: the subsystem's own registers and memories
-      - description: the power request register, by which the application
-          processor asks for the subsystem to be powered on
+    minItems: 2
+    maxItems: 3
 
   reg-names:
-    items:
-      - const: aoc
-      - const: req
+    oneOf:
+      - items:
+          - const: aoc
+          - const: req
+      - items:
+          - const: req
+          - const: pcu
+          - const: s2mpu
 
   interrupts:
     maxItems: 1
@@ -47,10 +52,10 @@ properties:
     maxItems: 1
 
   mboxes:
-    description: the 16 doorbells between the application processor and the
+    description: the doorbells between the application processor and the
       subsystem, in order
     minItems: 16
-    maxItems: 16
+    maxItems: 48
 
   firmware-name:
     maxItems: 1

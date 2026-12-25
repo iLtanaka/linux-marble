@@ -559,9 +559,17 @@ static const struct i2c_device_id aw88395_i2c_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, aw88395_i2c_id);
 
+static const struct of_device_id aw88395_of_match[] = {
+	{ .compatible = "awinic,aw88394" },
+	{ .compatible = "awinic,aw88395" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, aw88395_of_match);
+
 static struct i2c_driver aw88395_i2c_driver = {
 	.driver = {
 		.name = AW88395_I2C_NAME,
+		.of_match_table = aw88395_of_match,
 	},
 	.probe = aw88395_i2c_probe,
 	.id_table = aw88395_i2c_id,

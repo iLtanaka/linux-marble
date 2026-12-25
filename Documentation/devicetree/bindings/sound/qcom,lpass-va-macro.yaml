@@ -46,6 +46,13 @@ properties:
     minItems: 1
     maxItems: 4
 
+  qcom,driver-clock-order:
+    type: boolean
+    description:
+      Manage the clocks through the macro driver's existing references and
+      enable them in codec-resource-first order instead of using generic
+      PM clock ordering.
+
   clock-output-names:
     maxItems: 1
 

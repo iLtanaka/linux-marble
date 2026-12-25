@@ -19,6 +19,7 @@
 #include <linux/irq.h>
 #include <linux/module.h>
 #include <linux/nfc.h>
+#include <linux/property.h>
 #include <linux/gpio/consumer.h>
 #include <linux/unaligned.h>
 
@@ -52,8 +53,7 @@ static int nxp_nci_i2c_set_mode(void *phy_id,
 	gpiod_set_value_cansleep(phy->gpiod_en, (mode != NXP_NCI_MODE_COLD) ? 1 : 0);
 	usleep_range(10000, 15000);
 
-	if (mode == NXP_NCI_MODE_COLD)
-		phy->hard_fault = 0;
+	phy->hard_fault = 0;
 
 	return 0;
 }
@@ -187,6 +187,17 @@ nci_read_exit:
 	return r;
 }
 
+/*
+ * The controller asks for its reference clock on CLKREQ. Where that line
+ * reaches the clock buffer through the SoC's interrupt controller, as with
+ * the Qualcomm PDC, it only gets there while an interrupt is requested on
+ * it; nothing has to be done with the edges themselves.
+ */
+static irqreturn_t nxp_nci_i2c_clkreq_irq(int irq, void *phy_id)
+{
+	return IRQ_HANDLED;
+}
+
 static irqreturn_t nxp_nci_i2c_irq_thread_fn(int irq, void *phy_id)
 {
 	struct nxp_nci_i2c_phy *phy = phy_id;
@@ -222,8 +233,7 @@ static irqreturn_t nxp_nci_i2c_irq_thread_fn(int irq, void *phy_id)
 		r = nxp_nci_i2c_fw_read(phy, &skb);
 		break;
 	case NXP_NCI_MODE_COLD:
-		r = -EREMOTEIO;
-		break;
+		goto exit_irq_handled;
 	}
 
 	if (r == -EREMOTEIO) {
@@ -277,6 +287,7 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct nxp_nci_i2c_phy *phy;
 	unsigned long irqflags;
+	int clkreq_irq;
 	int r;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
@@ -306,6 +317,16 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
 	if (IS_ERR(phy->gpiod_fw)) {
 		nfc_err(dev, "Failed to get FW gpio\n");
 		return PTR_ERR(phy->gpiod_fw);
+	}
+
+	clkreq_irq = fwnode_irq_get_byname(dev_fwnode(dev), "clkreq");
+	if (clkreq_irq > 0) {
+		r = devm_request_irq(dev, clkreq_irq, nxp_nci_i2c_clkreq_irq, 0,
+				     "nxp-nci-clkreq", phy);
+		if (r)
+			return dev_err_probe(dev, r, "Failed to request CLKREQ IRQ\n");
+	} else if (clkreq_irq == -EPROBE_DEFER) {
+		return clkreq_irq;
 	}
 
 	r = nxp_nci_probe(phy, &client->dev, &i2c_phy_ops,
@@ -350,6 +371,33 @@ static void nxp_nci_i2c_remove(struct i2c_client *client)
 	free_irq(client->irq, phy);
 }
 
+/*
+ * While the controller polls it keeps raising its level interrupt. Once the
+ * I2C bus is suspended the handler can no longer read the frame, so the line
+ * stays high and the interrupt fires again until resume. Hold it off across
+ * system sleep; frames the controller queued meanwhile are read on resume.
+ */
+static int nxp_nci_i2c_suspend(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+
+	disable_irq(client->irq);
+
+	return 0;
+}
+
+static int nxp_nci_i2c_resume(struct device *dev)
+{
+	struct i2c_client *client = to_i2c_client(dev);
+
+	enable_irq(client->irq);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(nxp_nci_i2c_pm_ops, nxp_nci_i2c_suspend,
+				nxp_nci_i2c_resume);
+
 static const struct i2c_device_id nxp_nci_i2c_id_table[] = {
 	{ .name = "nxp-nci_i2c" },
 	{ }
@@ -377,6 +425,7 @@ static struct i2c_driver nxp_nci_i2c_driver = {
 		   .name = NXP_NCI_I2C_DRIVER_NAME,
 		   .acpi_match_table = ACPI_PTR(acpi_id),
 		   .of_match_table = of_nxp_nci_i2c_match,
+		   .pm = pm_sleep_ptr(&nxp_nci_i2c_pm_ops),
 		  },
 	.probe = nxp_nci_i2c_probe,
 	.id_table = nxp_nci_i2c_id_table,

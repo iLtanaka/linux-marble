@@ -7,6 +7,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
+#include <linux/units.h>
 
 #include <drm/drm_print.h>
 
@@ -28,12 +29,50 @@ static void panfrost_devfreq_update_utilization(struct panfrost_devfreq *pfdevfr
 	pfdevfreq->time_last_update = now;
 }
 
+/* How long a boost holds its floor. */
+#define PANFROST_BOOST_MS 50
+
+static struct devfreq_dev_profile panfrost_devfreq_profile;
+
+static unsigned long panfrost_devfreq_qos(struct device *dev,
+					  enum dev_pm_qos_req_type type)
+{
+	return (unsigned long)dev_pm_qos_read_value(dev, type) * HZ_PER_KHZ;
+}
+
 static int panfrost_devfreq_target(struct device *dev, unsigned long *freq,
 				   u32 flags)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
+	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
 	struct dev_pm_opp *opp;
 	int err;
+
+	if (pfdevfreq->repeated_window && pfdevfreq->devfreq) {
+		/*
+		 * A QoS change between polls (panfrost_devfreq_get_dev_status):
+		 * keep the clock the last full window chose, within the QoS
+		 * bounds. A boost raises it to its floor and, once it ends,
+		 * drops back.
+		 */
+		unsigned long lo, hi;
+
+		lo = max(panfrost_devfreq_qos(dev, DEV_PM_QOS_MIN_FREQUENCY),
+			 pfdevfreq->devfreq->scaling_min_freq);
+		hi = min(panfrost_devfreq_qos(dev, DEV_PM_QOS_MAX_FREQUENCY),
+			 pfdevfreq->devfreq->scaling_max_freq);
+		*freq = min(max(pfdevfreq->governor_freq, lo), hi);
+	} else {
+		/*
+		 * A boost floor hides how far below it the governor went:
+		 * keep the earlier choice when it was no higher.
+		 */
+		unsigned long boost = panfrost_devfreq_qos(dev, DEV_PM_QOS_MIN_FREQUENCY);
+
+		pfdevfreq->governor_freq = *freq > boost ? *freq :
+					   min(pfdevfreq->governor_freq, *freq);
+	}
+	pfdevfreq->repeated_window = false;
 
 	opp = devfreq_recommended_opp(dev, freq, flags);
 	if (IS_ERR(opp))
@@ -70,7 +109,27 @@ static int panfrost_devfreq_get_dev_status(struct device *dev,
 	status->total_time = ktime_to_ns(ktime_add(pfdevfreq->busy_time,
 						   pfdevfreq->idle_time));
 
+	/*
+	 * A PM QoS change, a deadline boost starting or ending, runs the
+	 * governor between polls. Judged on the few milliseconds since the
+	 * last sample, a GPU in the middle of a frame is busy over the
+	 * threshold and goes to its top OPP, and the next poll sees only the
+	 * rest of its window. Repeat the last full window and keep counting:
+	 * the QoS bounds still apply at once (panfrost_devfreq_target).
+	 */
+	if (pfdevfreq->window_total &&
+	    status->total_time < (unsigned long)panfrost_devfreq_profile.polling_ms *
+				 NSEC_PER_MSEC / 2) {
+		status->total_time = pfdevfreq->window_total;
+		status->busy_time = pfdevfreq->window_busy;
+		pfdevfreq->repeated_window = true;
+		spin_unlock_irqrestore(&pfdevfreq->lock, irqflags);
+		return 0;
+	}
+
 	status->busy_time = ktime_to_ns(pfdevfreq->busy_time);
+	pfdevfreq->window_total = status->total_time;
+	pfdevfreq->window_busy = status->busy_time;
 
 	panfrost_devfreq_reset(pfdevfreq);
 
@@ -86,10 +145,47 @@ static int panfrost_devfreq_get_dev_status(struct device *dev,
 
 static struct devfreq_dev_profile panfrost_devfreq_profile = {
 	.timer = DEVFREQ_TIMER_DELAYED,
-	.polling_ms = 50, /* ~3 frames */
+	.polling_ms = 16, /* ~1.5 frames at 90 Hz */
 	.target = panfrost_devfreq_target,
 	.get_dev_status = panfrost_devfreq_get_dev_status,
 };
+
+/*
+ * A fence still pending shortly before its deadline: the clock running its
+ * work was not enough. Raise the floor one OPP above that clock for
+ * PANFROST_BOOST_MS. A frame still late one step up raises it again at its
+ * own deadline.
+ */
+void panfrost_devfreq_boost_step(struct panfrost_devfreq *pfdevfreq)
+{
+	struct dev_pm_opp *opp;
+	unsigned long now, freq;
+	struct device *dev;
+
+	if (!pfdevfreq->devfreq)
+		return;
+
+	dev = pfdevfreq->devfreq->dev.parent;
+	now = pfdevfreq->current_frequency;
+	freq = now + 1;
+	opp = dev_pm_opp_find_freq_ceil(dev, &freq);
+	if (IS_ERR(opp))
+		freq = now;
+	else
+		dev_pm_opp_put(opp);
+
+	dev_pm_qos_update_request(&pfdevfreq->boost_freq, DIV_ROUND_UP(freq, HZ_PER_KHZ));
+	mod_delayed_work(system_wq, &pfdevfreq->boost_end,
+			 msecs_to_jiffies(PANFROST_BOOST_MS));
+}
+
+static void panfrost_devfreq_boost_end(struct work_struct *work)
+{
+	struct panfrost_devfreq *pfdevfreq =
+		container_of(work, struct panfrost_devfreq, boost_end.work);
+
+	dev_pm_qos_update_request(&pfdevfreq->boost_freq, 0);
+}
 
 static int panfrost_read_speedbin(struct device *dev)
 {
@@ -217,7 +313,7 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
 	 * Setup default thresholds for the simple_ondemand governor.
 	 * The values are chosen based on experiments.
 	 */
-	pfdevfreq->gov_data.upthreshold = 45;
+	pfdevfreq->gov_data.upthreshold = 35;
 	pfdevfreq->gov_data.downdifferential = 5;
 
 	devfreq = devm_devfreq_add_device(dev, &panfrost_devfreq_profile,
@@ -226,6 +322,13 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
 	if (IS_ERR(devfreq)) {
 		DRM_DEV_ERROR(dev, "Couldn't initialize GPU devfreq\n");
 		return PTR_ERR(devfreq);
+	}
+	INIT_DELAYED_WORK(&pfdevfreq->boost_end, panfrost_devfreq_boost_end);
+	ret = dev_pm_qos_add_request(dev, &pfdevfreq->boost_freq,
+				     DEV_PM_QOS_MIN_FREQUENCY, 0);
+	if (ret < 0) {
+		DRM_DEV_ERROR(dev, "Couldn't add the GPU boost request\n");
+		return ret;
 	}
 	pfdevfreq->devfreq = devfreq;
 
@@ -245,6 +348,11 @@ void panfrost_devfreq_fini(struct panfrost_device *pfdev)
 	if (pfdevfreq->cooling) {
 		devfreq_cooling_unregister(pfdevfreq->cooling);
 		pfdevfreq->cooling = NULL;
+	}
+
+	if (pfdevfreq->devfreq) {
+		cancel_delayed_work_sync(&pfdevfreq->boost_end);
+		dev_pm_qos_remove_request(&pfdevfreq->boost_freq);
 	}
 }
 

@@ -29,4 +29,19 @@ properties:
       vendor NVM configures it. The host leaves the NVM's in-band sleep bit
       as shipped and does not use the sleep protocol on the UART.
 
+  qcom,no-deep-sleep:
+    type: boolean
+    description:
+      The controller cannot be woken from deep sleep on this board. Once it
+      has slept for a while it no longer answers the host's in-band wake.
+      The host clears the NVM's deep sleep enable instead of setting it.
+
+  qcom,no-host-sleep:
+    type: boolean
+    description:
+      The controller does not answer the host's wake indication once the
+      host has signalled sleep. The host keeps its own side of the in-band
+      sleep protocol awake; the controller still sleeps and wakes the host
+      as usual.
+
 additionalProperties: true

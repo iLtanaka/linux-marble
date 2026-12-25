@@ -883,6 +883,21 @@ request_firmware_fail:
 	return ret;
 }
 
+int32_t nvt_update_firmware_no_eng_reset(const char *firmware_name)
+{
+	/*
+	 * The generic download fallback starts with nvt_eng_reset().  That is
+	 * forbidden after the panel has taken ownership of the shared TDDI, so a
+	 * follower must fail closed if hardware CRC is not available.
+	 */
+	if (!ts->hw_crc) {
+		NVT_ERR("refusing follower firmware fallback with engineering reset\n");
+		return -EOPNOTSUPP;
+	}
+
+	return nvt_update_firmware(firmware_name);
+}
+
 /*******************************************************
 Description:
 	Novatek touchscreen update firmware when booting

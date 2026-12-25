@@ -115,6 +115,7 @@ ath12k_reg_notifier(struct wiphy *wiphy, struct regulatory_request *request)
 			arg.flags = ALPHA_IS_SET;
 			memcpy(&arg.cc_info.alpha2, request->alpha2, 2);
 			arg.cc_info.alpha2[2] = 0;
+			memcpy(&ar->alpha2, request->alpha2, 2);
 
 			ret = ath12k_wmi_send_init_country_cmd(ar, &arg);
 			if (ret)

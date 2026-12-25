@@ -317,15 +317,22 @@ MODULE_DEVICE_TABLE(of, dt_match);
 static int adreno_runtime_resume(struct device *dev)
 {
 	struct msm_gpu *gpu = dev_to_gpu(dev);
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	int ret = gpu->funcs->pm_resume(gpu);
 	if (!ret)
 		ret = msm_perfcntr_resume(gpu);
+	if (!ret && adreno_gpu->info->cpu_latency_us &&
+	    !cpu_latency_qos_request_active(&adreno_gpu->cpu_latency_req))
+		cpu_latency_qos_add_request(&adreno_gpu->cpu_latency_req,
+					    adreno_gpu->info->cpu_latency_us);
 	return ret;
 }
 
 static int adreno_runtime_suspend(struct device *dev)
 {
 	struct msm_gpu *gpu = dev_to_gpu(dev);
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	int ret;
 
 	/*
 	 * We should be holding a runpm ref, which will prevent
@@ -336,7 +343,10 @@ static int adreno_runtime_suspend(struct device *dev)
 
 	msm_perfcntr_suspend(gpu);
 
-	return gpu->funcs->pm_suspend(gpu);
+	ret = gpu->funcs->pm_suspend(gpu);
+	if (!ret && cpu_latency_qos_request_active(&adreno_gpu->cpu_latency_req))
+		cpu_latency_qos_remove_request(&adreno_gpu->cpu_latency_req);
+	return ret;
 }
 
 static void suspend_scheduler(struct msm_gpu *gpu)

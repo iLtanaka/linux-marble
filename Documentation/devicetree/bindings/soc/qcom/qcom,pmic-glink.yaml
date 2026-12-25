@@ -45,17 +45,35 @@ properties:
           - const: qcom,pmic-glink
       - items:
           - enum:
-              - qcom,sm8475-pmic-glink
-          - const: qcom,sm8450-pmic-glink
-          - const: qcom,pmic-glink
-      - items:
-          - enum:
               - qcom,eliza-pmic-glink
               - qcom,milos-pmic-glink
               - qcom,sm8650-pmic-glink
               - qcom,sm8750-pmic-glink
               - qcom,x1e80100-pmic-glink
           - const: qcom,sm8550-pmic-glink
+          - const: qcom,pmic-glink
+      - items:
+          - const: asus,ai2202-pmic-glink
+          - const: qcom,sm8450-pmic-glink
+          - const: qcom,pmic-glink
+        description:
+          The ASUS AI2202 charger firmware provides an OEM service for
+          suspending the USB input.
+      - items:
+          - enum:
+              - oneplus,sm8350-pmic-glink
+              - xiaomi,sm8350-pmic-glink
+          - const: qcom,sm8350-pmic-glink
+          - const: qcom,pmic-glink
+      - items:
+          - enum:
+              - qcom,sm8475-pmic-glink
+          - const: qcom,sm8450-pmic-glink
+          - const: qcom,pmic-glink
+      - items:
+          - const: xiaomi,sm8475-pmic-glink
+          - const: qcom,sm8475-pmic-glink
+          - const: qcom,sm8450-pmic-glink
           - const: qcom,pmic-glink
       - items:
           - const: oneplus,sm8550-pmic-glink
@@ -91,8 +109,35 @@ properties:
     maxItems: 32
 
   monitored-battery:
-    description: Battery whose design voltage the battery manager reports
-      when the firmware does not.
+    description:
+      The battery the charger firmware charges, for its design capacity and,
+      when the firmware does not report one, its design voltage.
+
+  oneplus,input-current-limits-microamp:
+    description:
+      Input current limits for the USB connector's thermal mitigation, in
+      descending order, for OnePlus' firmwares that leave charging to the
+      host. Cooling state 0 leaves the charger type's own limit; state N
+      limits the input current to the Nth entry. A last entry of 0
+      suspends the input and stops charging.
+    minItems: 1
+    maxItems: 32
+
+  oneplus,pd-9v-input-limit-microamp:
+    description:
+      The input current limit at 9 V from a USB PD source, for OnePlus'
+      firmwares that leave charging to the host. Without it, up to 3 A as
+      the source offers.
+    minimum: 500000
+    maximum: 3000000
+
+  oneplus,wall-input-limit-microamp:
+    description:
+      The input current limit from a charger without USB PD (dedicated,
+      Type-C current or Apple), for OnePlus' firmwares that leave charging
+      to the host. Without it, 3 A.
+    minimum: 500000
+    maximum: 3000000
 
   orientation-gpios:
     description: Array of input gpios for the Type-C connector orientation indication.
@@ -121,6 +166,31 @@ properties:
       The boost converter that OnePlus' charger firmware drives for the
       stylus charger coil.
 
+  regulator-wls-boost:
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
+    description:
+      The boost converter that OnePlus' Kaanapali charger firmware drives
+      for the wireless charging coil while the phone transmits power.
+
+
+  oneplus,series-cells:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 4
+    description:
+      The number of cells in series in the battery. OnePlus' Kaanapali
+      charger firmware measures one cell through the standard battery
+      properties and both in its own gauge readings, which the host then
+      reports for the pack.
+
+  oneplus,wireless-receiver:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The wireless charging receiver whose output feeds one of the
+      charger's inputs. OnePlus' Kaanapali charger firmware does not
+      report that input.
+
   oneplus,fuel-gauge:
     $ref: /schemas/types.yaml#/definitions/phandle
     description:
@@ -139,7 +209,10 @@ required:
   - compatible
 
 dependencies:
-  '#cooling-cells': [ 'qcom,charge-current-limits-microamp' ]
+  '#cooling-cells':
+    oneOf:
+      - required: [ 'qcom,charge-current-limits-microamp' ]
+      - required: [ 'oneplus,input-current-limits-microamp' ]
 
 allOf:
   - if:
@@ -147,7 +220,9 @@ allOf:
         properties:
           compatible:
             contains:
-              const: oneplus,sm8750-pmic-glink
+              enum:
+                - oneplus,sm8350-pmic-glink
+                - oneplus,sm8750-pmic-glink
     then:
       properties:
         oneplus,fuel-gauge: false
@@ -162,6 +237,42 @@ allOf:
     then:
       properties:
         regulator-pen-boost: false
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: oneplus,kaanapali-pmic-glink
+    then:
+      properties:
+        oneplus,series-cells: false
+        oneplus,wireless-receiver: false
+        regulator-wls-boost: false
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              enum:
+                - oneplus,kaanapali-pmic-glink
+                - qcom,sm8475-pmic-glink
+                - xiaomi,sm8475-pmic-glink
+    then:
+      properties:
+        monitored-battery: false
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              enum:
+                - oneplus,sm8750-pmic-glink
+                - oneplus,kaanapali-pmic-glink
+    then:
+      properties:
+        oneplus,input-current-limits-microamp: false
+        oneplus,pd-9v-input-limit-microamp: false
+        oneplus,wall-input-limit-microamp: false
 
 additionalProperties: false
 

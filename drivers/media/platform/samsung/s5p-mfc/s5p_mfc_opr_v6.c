@@ -483,6 +483,12 @@ static int calc_plane(int width, int height)
 		(mbY * S5P_FIMV_NUM_PIXELS_IN_MB_ROW_V6);
 }
 
+/* Bytes of a one-buffer NV12 frame: both planes and the firmware's margin */
+size_t s5p_mfc_dec_nv12_size(const struct s5p_mfc_ctx *ctx)
+{
+	return ctx->luma_size + ctx->chroma_size + S5P_FIMV_D_ALIGN_PLANE_SIZE_V8;
+}
+
 static void s5p_mfc_dec_calc_dpb_size_v6(struct s5p_mfc_ctx *ctx)
 {
 	struct s5p_mfc_dev *dev = ctx->dev;
@@ -494,6 +500,18 @@ static void s5p_mfc_dec_calc_dpb_size_v6(struct s5p_mfc_ctx *ctx)
 			ctx->img_height, ctx->buf_width, ctx->buf_height);
 
 	switch (ctx->dst_fmt->fourcc) {
+	case V4L2_PIX_FMT_NV12:
+		/*
+		 * One buffer, laid out as V4L2 NV12: the chroma starts right
+		 * after the luma's bytesperline * height, so no padding goes
+		 * between the planes (as Google's NV12N: 64 byte stride,
+		 * height aligned to 16).
+		 */
+		ctx->stride[0] = ALIGN(ctx->img_width, 64);
+		ctx->stride[1] = ctx->stride[0];
+		ctx->luma_size = ctx->stride[0] * ctx->buf_height;
+		ctx->chroma_size = ctx->stride[1] * ctx->buf_height / 2;
+		break;
 	case V4L2_PIX_FMT_NV12M:
 	case V4L2_PIX_FMT_NV21M:
 		ctx->stride[0] = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN_V6);
@@ -512,7 +530,7 @@ static void s5p_mfc_dec_calc_dpb_size_v6(struct s5p_mfc_ctx *ctx)
 		break;
 	}
 
-	if (IS_MFCV8_PLUS(ctx->dev)) {
+	if (IS_MFCV8_PLUS(ctx->dev) && ctx->dst_fmt->num_planes > 1) {
 		/* MFCv8 needs additional 64 bytes for luma,chroma dpb*/
 		ctx->luma_size += S5P_FIMV_D_ALIGN_PLANE_SIZE_V8;
 		ctx->chroma_size += S5P_FIMV_D_ALIGN_PLANE_SIZE_V8;
@@ -545,6 +563,18 @@ static void s5p_mfc_enc_calc_src_size_v6(struct s5p_mfc_ctx *ctx)
 
 	if (IS_MFCV12(ctx->dev)) {
 		switch (ctx->src_fmt->fourcc) {
+		case V4L2_PIX_FMT_NV12:
+			/*
+			 * One buffer, laid out as V4L2 NV12: a 64 byte aligned
+			 * stride (as Google's NV12N) and the chroma right after
+			 * bytesperline * height.
+			 */
+			ctx->stride[0] = ALIGN(ctx->img_width, 64);
+			ctx->stride[1] = ctx->stride[0];
+			ctx->luma_size = ctx->stride[0] * ctx->img_height;
+			ctx->chroma_size = ctx->stride[1] * ctx->img_height / 2;
+			ctx->chroma_size_1 = 0;
+			return;
 		case V4L2_PIX_FMT_NV12M:
 		case V4L2_PIX_FMT_NV21M:
 			ctx->stride[0] = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN_V6);
@@ -603,6 +633,22 @@ static int s5p_mfc_set_dec_stream_buffer_v6(struct s5p_mfc_ctx *ctx,
 	return 0;
 }
 
+/*
+ * DPB plane sizes. For NV12 in one buffer the firmware still wants its 64
+ * bytes after each plane: the chroma starts right after the luma, as V4L2
+ * NV12 has it, so the luma's margin is the chroma's first bytes, and the
+ * buffer ends with the chroma's margin.
+ */
+static void s5p_mfc_set_dec_dpb_size(struct s5p_mfc_ctx *ctx)
+{
+	const struct s5p_mfc_regs *mfc_regs = ctx->dev->mfc_regs;
+	unsigned int pad = ctx->dst_fmt->num_planes == 1 ?
+			   S5P_FIMV_D_ALIGN_PLANE_SIZE_V8 : 0;
+
+	writel(ctx->luma_size + pad, mfc_regs->d_first_plane_dpb_size);
+	writel(ctx->chroma_size + pad, mfc_regs->d_second_plane_dpb_size);
+}
+
 /* Set decoding frame buffer */
 static int s5p_mfc_set_dec_frame_buffer_v6(struct s5p_mfc_ctx *ctx)
 {
@@ -622,8 +668,7 @@ static int s5p_mfc_set_dec_frame_buffer_v6(struct s5p_mfc_ctx *ctx)
 	mfc_debug(2, "Setting display delay to %d\n", ctx->display_delay);
 
 	writel(ctx->total_dpb_count, mfc_regs->d_num_dpb);
-	writel(ctx->luma_size, mfc_regs->d_first_plane_dpb_size);
-	writel(ctx->chroma_size, mfc_regs->d_second_plane_dpb_size);
+	s5p_mfc_set_dec_dpb_size(ctx);
 	if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->dst_fmt->fourcc ==
 			V4L2_PIX_FMT_YVU420M)
 		writel(ctx->chroma_size_1, mfc_regs->d_third_plane_dpb_size);
@@ -654,7 +699,18 @@ static int s5p_mfc_set_dec_frame_buffer_v6(struct s5p_mfc_ctx *ctx)
 	mfc_debug(2, "Frame size: %d ch: %d mv: %d\n",
 			frame_size, frame_size_ch, frame_size_mv);
 
-	for (i = 0; i < ctx->total_dpb_count; i++) {
+	/*
+	 * Dynamic DPB: the DPB addresses are given one per frame at
+	 * FRAME_START (s5p_mfc_set_dynamic_dpb_v15()), not here.
+	 */
+	if (dev->dynamic_dpb) {
+		writel(readl(mfc_regs->d_init_buffer_options) |
+		       S5P_FIMV_D_INIT_BUF_OPT_DYNAMIC_DPB_V15,
+		       mfc_regs->d_init_buffer_options);
+		ctx->dpb_used = 0;
+	}
+
+	for (i = 0; !dev->dynamic_dpb && i < ctx->total_dpb_count; i++) {
 		/* Bank2 */
 		mfc_debug(2, "Luma %d: %zx\n", i,
 					ctx->dst_bufs[i].cookie.raw.luma);
@@ -869,10 +925,17 @@ static int s5p_mfc_set_enc_params(struct s5p_mfc_ctx *ctx)
 
 	mfc_debug_enter();
 
-	/* width */
-	writel(ctx->img_width, mfc_regs->e_frame_width); /* 16 align */
-	/* height */
-	writel(ctx->img_height, mfc_regs->e_frame_height); /* 16 align */
+	/*
+	 * MFC v15 has no frame width and height registers: the encoder
+	 * takes the cropped size, and 0xF770/0xF774 are the decoder's
+	 * payload registers there (as in Google's exynos-mfc driver).
+	 */
+	if (!IS_MFCV15(dev)) {
+		/* width */
+		writel(ctx->img_width, mfc_regs->e_frame_width); /* 16 align */
+		/* height */
+		writel(ctx->img_height, mfc_regs->e_frame_height); /* 16 align */
+	}
 
 	/* cropped width */
 	writel(ctx->img_width, mfc_regs->e_cropped_frame_width);
@@ -920,7 +983,8 @@ static int s5p_mfc_set_enc_params(struct s5p_mfc_ctx *ctx)
 	writel(reg, mfc_regs->e_enc_options);
 
 	/* memory structure cur. frame */
-	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M) {
+	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M ||
+	    ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12) {
 		/* 0: Linear, 1: 2D tiled*/
 		reg = readl(mfc_regs->e_enc_options);
 		reg &= ~(0x1 << 7);
@@ -1147,8 +1211,9 @@ static int s5p_mfc_set_enc_params_h264(struct s5p_mfc_ctx *ctx)
 
 	/* height */
 	if (p_h264->interlace) {
-		writel(ctx->img_height >> 1,
-				mfc_regs->e_frame_height); /* 32 align */
+		if (!IS_MFCV15(dev))
+			writel(ctx->img_height >> 1,
+			       mfc_regs->e_frame_height); /* 32 align */
 		/* cropped height */
 		writel(ctx->img_height >> 1,
 				mfc_regs->e_cropped_frame_height);
@@ -1536,7 +1601,8 @@ static int s5p_mfc_set_enc_params_vp8(struct s5p_mfc_ctx *ctx)
 		writel(reg, mfc_regs->e_rc_frame_rate);
 	}
 
-	/* frame QP */
+	/* frame QP: reg may hold the frame rate now */
+	reg = readl(mfc_regs->e_rc_config);
 	reg &= ~(0x7F);
 	reg |= p_vp8->rc_frame_qp & 0x7F;
 	writel(reg, mfc_regs->e_rc_config);
@@ -1584,6 +1650,12 @@ static int s5p_mfc_set_enc_params_vp8(struct s5p_mfc_ctx *ctx)
 	}
 	reg |= (val & 0xF) << 3;
 	reg |= (p_vp8->num_ref & 0x2);
+	/*
+	 * MFC v15 wraps VP8 in IVF (file and frame headers) unless bit 12 is
+	 * set; V4L2_PIX_FMT_VP8 is bare frames (Google's driver sets it too).
+	 */
+	if (IS_MFCV15(dev))
+		reg |= BIT(12);
 	writel(reg, mfc_regs->e_vp8_options);
 
 	mfc_debug_leave();
@@ -1711,13 +1783,19 @@ static int s5p_mfc_set_enc_params_hevc(struct s5p_mfc_ctx *ctx)
 	reg |= p_hevc->rc_frame_qp;
 	writel(reg, mfc_regs->e_rc_config);
 
-	/* frame rate */
+	/*
+	 * frame rate: the one set with S_PARM, as for the other codecs, or
+	 * else the HEVC frame rate control (1 fps by default)
+	 */
 	if (p->rc_frame) {
 		reg = 0;
-		reg &= ~(0xFFFF << 16);
-		reg |= ((p_hevc->rc_framerate) << 16);
-		reg &= ~(0xFFFF);
-		reg |= FRAME_DELTA_DEFAULT;
+		if (p->rc_framerate_num && p->rc_framerate_denom) {
+			reg |= ((p->rc_framerate_num & 0xFFFF) << 16);
+			reg |= p->rc_framerate_denom & 0xFFFF;
+		} else {
+			reg |= ((p_hevc->rc_framerate) << 16);
+			reg |= FRAME_DELTA_DEFAULT;
+		}
 		writel(reg, mfc_regs->e_rc_frame_rate);
 	}
 
@@ -1826,6 +1904,72 @@ static inline void s5p_mfc_set_flush(struct s5p_mfc_ctx *ctx, int flush)
 	}
 }
 
+/*
+ * Dynamic DPB (MFCv15): pick a capture buffer queued in the driver that the
+ * firmware does not hold any more, as the vendor driver does
+ * (mfc_search_for_dpb()). If the firmware holds all of them it releases one
+ * by displaying it, so any queued buffer may be given then.
+ */
+static struct s5p_mfc_buf *s5p_mfc_search_dynamic_dpb_v15(struct s5p_mfc_ctx *ctx)
+{
+	struct s5p_mfc_buf *buf;
+
+	list_for_each_entry(buf, &ctx->dst_queue, list)
+		if (!(ctx->dpb_used & BIT(buf->b->vb2_buf.index)))
+			return buf;
+
+	if (!list_empty(&ctx->dst_queue) &&
+	    hweight_long(ctx->dpb_used) >= ctx->total_dpb_count)
+		return list_first_entry(&ctx->dst_queue, struct s5p_mfc_buf,
+					list);
+	return NULL;
+}
+
+static void s5p_mfc_set_dynamic_dpb_v15(struct s5p_mfc_ctx *ctx)
+{
+	struct s5p_mfc_dev *dev = ctx->dev;
+	const struct s5p_mfc_regs *mfc_regs = dev->mfc_regs;
+	struct s5p_mfc_buf *buf;
+	u32 set = 0;
+	int i;
+
+	/*
+	 * The plane sizes and strides set at INIT_BUFFERS don't always last
+	 * until the next frame (under Chromium they read back as 0 at the
+	 * second one), and the firmware then fails the frame with
+	 * INSUFFICIENT_DPB_SIZE. Set them again for every frame.
+	 */
+	s5p_mfc_set_dec_dpb_size(ctx);
+	writel(ctx->stride[0], mfc_regs->d_first_plane_dpb_stride_size);
+	writel(ctx->stride[1], mfc_regs->d_second_plane_dpb_stride_size);
+	if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
+	    ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YVU420M) {
+		writel(ctx->chroma_size_1, mfc_regs->d_third_plane_dpb_size);
+		writel(ctx->stride[2], mfc_regs->d_third_plane_dpb_stride_size);
+	}
+
+	buf = s5p_mfc_search_dynamic_dpb_v15(ctx);
+	if (buf) {
+		i = buf->b->vb2_buf.index;
+		set = BIT(i);
+		writel(buf->cookie.raw.luma, mfc_regs->d_first_plane_dpb + i * 4);
+		writel(buf->cookie.raw.chroma,
+		       mfc_regs->d_second_plane_dpb + i * 4);
+		if (ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
+		    ctx->dst_fmt->fourcc == V4L2_PIX_FMT_YVU420M)
+			writel(buf->cookie.raw.chroma_1,
+			       mfc_regs->d_third_plane_dpb + i * 4);
+		mfc_debug(2, "Dynamic DPB %d: %zx (used %#lx)\n", i,
+			  buf->cookie.raw.luma, ctx->dpb_used);
+	}
+
+	writel(0, mfc_regs->d_nal_start_options);
+	writel(set, mfc_regs->d_dynamic_dpb_flag_lower);
+	writel(0, mfc_regs->d_dynamic_dpb_flag_upper);
+	writel(set, mfc_regs->d_available_dpb_flag_lower);
+	writel(0, mfc_regs->d_available_dpb_flag_upper);
+}
+
 /* Decode a single frame */
 static int s5p_mfc_decode_one_frame_v6(struct s5p_mfc_ctx *ctx,
 			enum s5p_mfc_decode_arg last_frame)
@@ -1833,7 +1977,10 @@ static int s5p_mfc_decode_one_frame_v6(struct s5p_mfc_ctx *ctx,
 	struct s5p_mfc_dev *dev = ctx->dev;
 	const struct s5p_mfc_regs *mfc_regs = dev->mfc_regs;
 
-	writel(ctx->dec_dst_flag, mfc_regs->d_available_dpb_flag_lower);
+	if (dev->dynamic_dpb)
+		s5p_mfc_set_dynamic_dpb_v15(ctx);
+	else
+		writel(ctx->dec_dst_flag, mfc_regs->d_available_dpb_flag_lower);
 	writel(ctx->slice_interface & 0x1, mfc_regs->d_slice_if_enable);
 
 	writel(ctx->inst_no, mfc_regs->instance_id);
@@ -1969,6 +2116,10 @@ static inline int s5p_mfc_run_dec_frame(struct s5p_mfc_ctx *ctx)
 		mfc_debug(2, "No src buffers.\n");
 		return -EAGAIN;
 	}
+	if (dev->dynamic_dpb && !s5p_mfc_search_dynamic_dpb_v15(ctx)) {
+		mfc_debug(2, "No free DPB (used %#lx).\n", ctx->dpb_used);
+		return -EAGAIN;
+	}
 	/* Get the next source buffer */
 	temp_vb = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
 	temp_vb->flags |= MFC_BUF_FLAG_USED;
@@ -2021,7 +2172,11 @@ static inline int s5p_mfc_run_enc_frame(struct s5p_mfc_ctx *ctx)
 			ctx->state = MFCINST_FINISHING;
 		} else {
 			src_y_addr = vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 0);
-			src_c_addr = vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 1);
+			/* One-buffer NV12: the chroma follows the luma */
+			if (ctx->src_fmt->num_planes == 1)
+				src_c_addr = src_y_addr + ctx->luma_size;
+			else
+				src_c_addr = vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 1);
 			if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
 					V4L2_PIX_FMT_YVU420M)
 				src_c_1_addr = vb2_dma_contig_plane_dma_addr
@@ -2655,6 +2810,17 @@ const struct s5p_mfc_regs *s5p_mfc_init_regs_v6_plus(struct s5p_mfc_dev *dev)
 	R(e_hevc_lf_beta_offset_div2, S5P_FIMV_E_HEVC_LF_BETA_OFFSET_DIV2_V10);
 	R(e_hevc_lf_tc_offset_div2, S5P_FIMV_E_HEVC_LF_TC_OFFSET_DIV2_V10);
 	R(e_hevc_nal_control, S5P_FIMV_E_HEVC_NAL_CONTROL_V10);
+
+	if (!IS_MFCV15(dev))
+		goto done;
+
+	/* Dynamic DPB registers of MFC v15 */
+	R(d_nal_start_options, S5P_FIMV_D_NAL_START_OPTIONS_V15);
+	R(d_available_dpb_flag_upper, S5P_FIMV_D_AVAILABLE_DPB_FLAG_UPPER_V15);
+	R(d_dynamic_dpb_flag_upper, S5P_FIMV_D_DYNAMIC_DPB_FLAG_UPPER_V15);
+	R(d_dynamic_dpb_flag_lower, S5P_FIMV_D_DYNAMIC_DPB_FLAG_LOWER_V15);
+	R(d_used_dpb_flag_upper, S5P_FIMV_D_USED_DPB_FLAG_UPPER_V15);
+	R(d_used_dpb_flag_lower, S5P_FIMV_D_USED_DPB_FLAG_LOWER_V15);
 
 done:
 	return &mfc_regs;

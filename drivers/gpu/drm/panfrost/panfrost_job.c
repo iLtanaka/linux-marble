@@ -32,10 +32,30 @@ const char * const panfrost_engine_names[] = {
 	"fragment", "vertex-tiler", "compute-only"
 };
 
+/*
+ * How long before a fence's deadline a pending fence raises the clock. At
+ * 120 Hz a frame has 8.3 ms; a longer lead boosts frames that still finish
+ * in time.
+ */
+#define PANFROST_DEADLINE_LEAD_US 1000
+
 struct panfrost_queue_state {
 	struct drm_gpu_scheduler sched;
+	struct workqueue_struct *submit_wq;
 	u64 fence_context;
 	u64 emit_seqno;
+
+	/*
+	 * Fence deadlines: the newest fence of the queue given a deadline and
+	 * the earliest deadline still pending. Fences of a queue signal in
+	 * order, so the newest covers the earlier ones.
+	 */
+	spinlock_t deadline_lock;
+	struct dma_fence *deadline_fence;
+	ktime_t next_deadline;
+	struct hrtimer deadline_timer;
+	struct work_struct deadline_work;
+	struct panfrost_device *pfdev;
 };
 
 struct panfrost_job_slot {
@@ -85,9 +105,95 @@ static const char *panfrost_fence_get_timeline_name(struct dma_fence *fence)
 	}
 }
 
+/*
+ * A compositor sets a deadline on the fence of a buffer it is waiting for:
+ * the next refresh that can show it. simple_ondemand sees only how busy the
+ * GPU was over its window. A frame whose GPU work starts late in its period
+ * leaves the GPU far from busy, and the frame misses at the clock the
+ * governor keeps. A fence still pending PANFROST_DEADLINE_LEAD_US before
+ * its deadline raises the clock one OPP (panfrost_devfreq_boost_step).
+ */
+static void panfrost_fence_set_deadline(struct dma_fence *fence, ktime_t deadline)
+{
+	struct panfrost_fence *f = to_panfrost_fence(fence);
+	struct panfrost_device *pfdev = to_panfrost_device(f->dev);
+	struct panfrost_queue_state *q = &pfdev->js->queue[f->queue];
+	struct dma_fence *old = NULL;
+	unsigned long flags;
+	bool arm = false;
+	ktime_t now;
+
+	spin_lock_irqsave(&q->deadline_lock, flags);
+	now = ktime_get();
+
+	if (!q->deadline_fence || dma_fence_is_signaled(q->deadline_fence) ||
+	    ktime_after(now, q->next_deadline)) {
+		old = q->deadline_fence;
+		q->deadline_fence = dma_fence_get(fence);
+		q->next_deadline = deadline;
+		arm = true;
+	} else {
+		if (fence->seqno > q->deadline_fence->seqno) {
+			old = q->deadline_fence;
+			q->deadline_fence = dma_fence_get(fence);
+		}
+		if (ktime_before(deadline, q->next_deadline)) {
+			q->next_deadline = deadline;
+			arm = true;
+		}
+	}
+
+	if (arm) {
+		deadline = ktime_sub_us(deadline, PANFROST_DEADLINE_LEAD_US);
+		if (ktime_after(now, deadline))
+			queue_work(system_highpri_wq, &q->deadline_work);
+		else
+			hrtimer_start(&q->deadline_timer, deadline, HRTIMER_MODE_ABS);
+	}
+
+	spin_unlock_irqrestore(&q->deadline_lock, flags);
+	dma_fence_put(old);
+}
+
+static enum hrtimer_restart panfrost_deadline_timer(struct hrtimer *t)
+{
+	struct panfrost_queue_state *q =
+		container_of(t, struct panfrost_queue_state, deadline_timer);
+	unsigned long flags;
+	bool pending;
+
+	spin_lock_irqsave(&q->deadline_lock, flags);
+	pending = q->deadline_fence && !dma_fence_is_signaled(q->deadline_fence);
+	spin_unlock_irqrestore(&q->deadline_lock, flags);
+
+	/* Done in time: no work to wake. */
+	if (pending)
+		queue_work(system_highpri_wq, &q->deadline_work);
+
+	return HRTIMER_NORESTART;
+}
+
+static void panfrost_deadline_work(struct work_struct *work)
+{
+	struct panfrost_queue_state *q =
+		container_of(work, struct panfrost_queue_state, deadline_work);
+	struct dma_fence *fence;
+	unsigned long flags;
+
+	spin_lock_irqsave(&q->deadline_lock, flags);
+	fence = dma_fence_get(q->deadline_fence);
+	spin_unlock_irqrestore(&q->deadline_lock, flags);
+
+	if (fence && !dma_fence_is_signaled(fence))
+		panfrost_devfreq_boost_step(&q->pfdev->pfdevfreq);
+
+	dma_fence_put(fence);
+}
+
 static const struct dma_fence_ops panfrost_fence_ops = {
 	.get_driver_name = panfrost_fence_get_driver_name,
 	.get_timeline_name = panfrost_fence_get_timeline_name,
+	.set_deadline = panfrost_fence_set_deadline,
 };
 
 static struct dma_fence *panfrost_fence_create(struct panfrost_device *pfdev, int js_num)
@@ -897,11 +1003,25 @@ int panfrost_jm_init(struct panfrost_device *pfdev)
 	args.timeout_wq = pfdev->reset.wq;
 
 	for (j = 0; j < NUM_JOB_SLOTS; j++) {
+		js->queue[j].pfdev = pfdev;
+		spin_lock_init(&js->queue[j].deadline_lock);
+		hrtimer_setup(&js->queue[j].deadline_timer, panfrost_deadline_timer,
+			      CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+		INIT_WORK(&js->queue[j].deadline_work, panfrost_deadline_work);
 		js->queue[j].fence_context = dma_fence_context_alloc(1);
+		js->queue[j].submit_wq = alloc_ordered_workqueue(
+			panfrost_engine_names[j], WQ_HIGHPRI | WQ_MEM_RECLAIM);
+		if (!js->queue[j].submit_wq) {
+			ret = -ENOMEM;
+			goto err_sched;
+		}
+		args.submit_wq = js->queue[j].submit_wq;
 		args.name = panfrost_engine_names[j];
 
 		ret = drm_sched_init(&js->queue[j].sched, &args);
 		if (ret) {
+			destroy_workqueue(js->queue[j].submit_wq);
+			js->queue[j].submit_wq = NULL;
 			dev_err(pfdev->base.dev, "Failed to create scheduler: %d.", ret);
 			goto err_sched;
 		}
@@ -913,8 +1033,10 @@ int panfrost_jm_init(struct panfrost_device *pfdev)
 	return 0;
 
 err_sched:
-	for (j--; j >= 0; j--)
+	for (j--; j >= 0; j--) {
 		drm_sched_fini(&js->queue[j].sched);
+		destroy_workqueue(js->queue[j].submit_wq);
+	}
 
 	destroy_workqueue(pfdev->reset.wq);
 	return ret;
@@ -929,6 +1051,11 @@ void panfrost_jm_fini(struct panfrost_device *pfdev)
 
 	for (j = 0; j < NUM_JOB_SLOTS; j++) {
 		drm_sched_fini(&js->queue[j].sched);
+		destroy_workqueue(js->queue[j].submit_wq);
+		hrtimer_cancel(&js->queue[j].deadline_timer);
+		cancel_work_sync(&js->queue[j].deadline_work);
+		dma_fence_put(js->queue[j].deadline_fence);
+		js->queue[j].deadline_fence = NULL;
 	}
 
 	cancel_work_sync(&pfdev->reset.work);

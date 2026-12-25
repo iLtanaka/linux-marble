@@ -3,12 +3,22 @@
  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/moduleparam.h>
 #include <linux/printk.h>
 #include <linux/soc/qcom/ubwc.h>
 
 #include "iris_hfi_common.h"
 #include "iris_hfi_gen2.h"
 #include "iris_hfi_gen2_packet.h"
+
+/*
+ * The firmware's log levels, as a mask: 0x1 error, 0x2 fatal, 0x4 perf,
+ * 0x8 high, 0x10 medium, 0x20 low. Its lines reach the kernel log as
+ * debug messages of this driver. 0 asks for none.
+ */
+static uint fw_log_level;
+module_param(fw_log_level, uint, 0644);
+MODULE_PARM_DESC(fw_log_level, "firmware log level mask, read when the firmware starts");
 
 u32 iris_hfi_gen2_get_color_primaries(u32 primaries)
 {
@@ -205,6 +215,29 @@ void iris_hfi_gen2_packet_sys_init(struct iris_core *core, struct iris_hfi_heade
 				    HFI_PROP_UBWC_BANK_SPREADING,
 				    HFI_HOST_FLAGS_NONE,
 				    HFI_PAYLOAD_U32,
+				    HFI_PORT_NONE,
+				    core->packet_id++,
+				    &payload,
+				    sizeof(u32));
+
+	if (!fw_log_level)
+		return;
+
+	payload = 0;
+	iris_hfi_gen2_create_packet(hdr,
+				    HFI_PROP_DEBUG_CONFIG,
+				    HFI_HOST_FLAGS_NONE,
+				    HFI_PAYLOAD_U32_ENUM,
+				    HFI_PORT_NONE,
+				    core->packet_id++,
+				    &payload,
+				    sizeof(u32));
+
+	payload = fw_log_level;
+	iris_hfi_gen2_create_packet(hdr,
+				    HFI_PROP_DEBUG_LOG_LEVEL,
+				    HFI_HOST_FLAGS_NONE,
+				    HFI_PAYLOAD_U32_ENUM,
 				    HFI_PORT_NONE,
 				    core->packet_id++,
 				    &payload,

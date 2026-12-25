@@ -9,9 +9,11 @@
  * AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
  */
 
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/gfp.h>
+#include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqchip/chained_irq.h>
 #include <linux/irqdomain.h>
@@ -121,11 +123,29 @@ static void mtk_spmi_pmic_irq_unmask(struct irq_data *d)
 	mtk_spmi_pmic_irq_set_unmasking(d, true);
 }
 
+static int mtk_spmi_pmic_irq_set_wake(struct irq_data *d, unsigned int on)
+{
+	struct mtk_spmi_pmic *pmic = irq_data_get_irq_chip_data(d);
+
+	return irq_set_irq_wake(pmic->irq, on);
+}
+
+/*
+ * The PMIC latches each interrupt in its status registers and the flow
+ * handler is the level one, whatever the specifier says: there is nothing
+ * to program. Record the type so that it shows as the device tree gives it.
+ */
+static int mtk_spmi_pmic_irq_set_type(struct irq_data *d, unsigned int type)
+{
+	return IRQ_SET_MASK_OK;
+}
+
 static struct irq_chip mtk_spmi_pmic_irq_chip = {
 	.name = "mtk-spmi-pmic",
 	.irq_mask = mtk_spmi_pmic_irq_mask,
 	.irq_unmask = mtk_spmi_pmic_irq_unmask,
-	.flags = IRQCHIP_SKIP_SET_WAKE,
+	.irq_set_type = mtk_spmi_pmic_irq_set_type,
+	.irq_set_wake = mtk_spmi_pmic_irq_set_wake,
 };
 
 static struct lock_class_key mtk_spmi_pmic_irq_lock_class, mtk_spmi_pmic_irq_request_class;
@@ -246,7 +266,12 @@ static int mtk_spmi_pmic_handle_group_irq(struct mtk_spmi_pmic *pmic, int group)
 
 			status &= ~BIT(bit);
 
-			generic_handle_domain_irq_safe(pmic->dom, hwirq);
+			if (generic_handle_domain_irq_safe(pmic->dom, hwirq) < 0) {
+				unsigned int con_reg = irq_grp->con_reg +
+						       pmic->variant->con_reg_len * i;
+
+				regmap_clear_bits(regmap, con_reg, BIT(bit));
+			}
 		} while (status);
 	}
 
@@ -274,8 +299,14 @@ static void mtk_spmi_pmic_handle_chained_irq(struct irq_desc *desc)
 			return;
 		}
 
-		/* This is very unlikely to happen */
+		/*
+		 * Always acknowledge RCS even when no group status bit is set,
+		 * otherwise the PMIC stops raising all future RCS interrupts.
+		 */
 		if (val == 0) {
+			ret = regmap_write(regmap, MTK_SPMI_PMIC_RCS_IRQ_DONE, 1);
+			if (ret)
+				dev_warn(pmic->dev, "Could not clear RCS flag!\n");
 			chained_irq_exit(chip, desc);
 			return;
 		}
@@ -318,6 +349,7 @@ static int mtk_spmi_pmic_irq_init(struct device *dev, struct regmap *regmap,
 {
 	struct fwnode_handle *fwnode = of_fwnode_handle(dev->of_node);
 	struct mtk_spmi_pmic *pmic;
+	unsigned int i, j;
 	int ret;
 
 	pmic = devm_kzalloc(dev, sizeof(*pmic), GFP_KERNEL);
@@ -340,7 +372,25 @@ static int mtk_spmi_pmic_irq_init(struct device *dev, struct regmap *regmap,
 	if (ret)
 		return ret;
 
-	irq_set_chained_handler_and_data(pmic->irq, mtk_spmi_pmic_handle_chained_irq, pmic);
+	/*
+	 * Mask and clear all PMIC interrupts before enabling the chained
+	 * handler so unmapped interrupts left enabled by the bootloader
+	 * cannot storm the host CPU. Wait for the PMIC's slow clock domain
+	 * to drop pending status before acknowledging RCS.
+	 */
+	for (i = 0; i < variant->num_groups; i++) {
+		const struct mtk_spmi_pmic_irq_grp *irq_grp = &variant->pmic_irq[i];
+
+		for (j = 0; j < irq_grp->num_int_regs; j++) {
+			unsigned int con_reg = irq_grp->con_reg +
+					       variant->con_reg_len * j;
+
+			regmap_write(regmap, con_reg, 0);
+			regmap_write(regmap, irq_grp->sta_reg + j, 0xff);
+		}
+	}
+
+	usleep_range(200, 300);
 
 	/*
 	 * The PMIC raises no new RCS until the last one is acknowledged, and
@@ -350,6 +400,8 @@ static int mtk_spmi_pmic_irq_init(struct device *dev, struct regmap *regmap,
 	ret = regmap_write(regmap, MTK_SPMI_PMIC_RCS_IRQ_DONE, 1);
 	if (ret)
 		return dev_err_probe(dev, ret, "Cannot acknowledge RCS\n");
+
+	irq_set_chained_handler_and_data(pmic->irq, mtk_spmi_pmic_handle_chained_irq, pmic);
 
 	return 0;
 }
@@ -378,6 +430,10 @@ static const struct mtk_spmi_pmic_irq_grp mt6373_irq_groups[] = {
 	MTK_SPMI_PMIC_IRQ_GROUP(MT6373, MISC,	3, 56, 71),
 };
 
+static const struct mtk_spmi_pmic_irq_grp mt6685_irq_groups[] = {
+	MTK_SPMI_PMIC_IRQ_GROUP(MT6685, SCK,	0,  0,  0),
+};
+
 static const struct mtk_spmi_pmic_variant mt6363_variant = {
 	.pmic_irq = mt6363_irq_groups,
 	.num_groups = ARRAY_SIZE(mt6363_irq_groups),
@@ -396,6 +452,13 @@ static const struct mtk_spmi_pmic_variant mt6373_variant = {
 
 /* The MT6368's interrupts are not used yet: it only supplies regulators. */
 static const struct mtk_spmi_pmic_variant mt6368_variant = {
+	.chip_id_reg = MTK_SPMI_PMIC_REG_CHIP_ID,
+};
+
+static const struct mtk_spmi_pmic_variant mt6685_variant = {
+	.pmic_irq = mt6685_irq_groups,
+	.num_groups = ARRAY_SIZE(mt6685_irq_groups),
+	.con_reg_len = 6,
 	.chip_id_reg = MTK_SPMI_PMIC_REG_CHIP_ID,
 };
 
@@ -431,6 +494,7 @@ static const struct of_device_id mtk_pmic_spmi_id_table[] = {
 	{ .compatible = "mediatek,mt6363", .data = &mt6363_variant },
 	{ .compatible = "mediatek,mt6368", .data = &mt6368_variant },
 	{ .compatible = "mediatek,mt6373", .data = &mt6373_variant },
+	{ .compatible = "mediatek,mt6685", .data = &mt6685_variant },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mtk_pmic_spmi_id_table);

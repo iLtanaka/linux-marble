@@ -231,6 +231,15 @@ static inline int ufs_qcom_ice_resume(struct ufs_qcom_host *host)
 	return 0;
 }
 
+static inline int ufs_qcom_ice_scale_clk(struct ufs_qcom_host *host,
+					 unsigned long freq)
+{
+	if (host->hba->caps & UFSHCD_CAP_CRYPTO)
+		return qcom_ice_scale_clk(host->ice, freq);
+
+	return 0;
+}
+
 static inline int ufs_qcom_ice_suspend(struct ufs_qcom_host *host)
 {
 	if (host->hba->caps & UFSHCD_CAP_CRYPTO)
@@ -328,6 +337,12 @@ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
 }
 
 static inline int ufs_qcom_ice_resume(struct ufs_qcom_host *host)
+{
+	return 0;
+}
+
+static inline int ufs_qcom_ice_scale_clk(struct ufs_qcom_host *host,
+					 unsigned long freq)
 {
 	return 0;
 }
@@ -1963,6 +1978,17 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	int err;
 
+	/*
+	 * ICE is on the data path: it speeds up before the controller does and
+	 * slows down after it. A reset scales the clocks with the controller
+	 * off, and ICE has to follow then too.
+	 */
+	if (scale_up == (status == PRE_CHANGE)) {
+		err = ufs_qcom_ice_scale_clk(host, target_freq);
+		if (err)
+			dev_warn(hba->dev, "ICE stays at its clock rate: %d\n", err);
+	}
+
 	/* check the host controller state before sending hibern8 cmd */
 	if (!ufshcd_is_hba_active(hba))
 		return 0;
@@ -2419,7 +2445,9 @@ static void ufs_qcom_write_msi_msg(struct msi_desc *desc, struct msi_msg *msg)
 {
 	struct device *dev = msi_desc_to_dev(desc);
 	struct ufs_hba *hba = dev_get_drvdata(dev);
+	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 
+	host->esi_msg = *msg;
 	ufshcd_mcq_config_esi(hba, msg);
 }
 
@@ -2446,8 +2474,10 @@ static int ufs_qcom_config_esi(struct ufs_hba *hba)
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	int nr_irqs, ret;
 
-	if (host->esi_enabled)
-		return 0;
+	if (host->esi_enabled) {
+		ufshcd_mcq_config_esi(hba, &host->esi_msg);
+		goto enable;
+	}
 
 	/*
 	 * 1. We only handle CQs as of now.
@@ -2486,12 +2516,14 @@ static int ufs_qcom_config_esi(struct ufs_hba *hba)
 		}
 	}
 
+	host->esi_enabled = true;
+
+enable:
 	if (host->hw_ver.major >= 6) {
 		ufshcd_rmwl(hba, ESI_VEC_MASK, FIELD_PREP(ESI_VEC_MASK, MAX_ESI_VEC - 1),
 			    REG_UFS_CFG3);
 	}
 	ufshcd_mcq_enable_esi(hba);
-	host->esi_enabled = true;
 	return 0;
 }
 
@@ -3062,6 +3094,10 @@ static const struct ufs_qcom_drvdata ufs_qcom_milos_drvdata = {
 	.no_phy_retention = true,
 };
 
+static const struct ufs_qcom_drvdata ufs_qcom_sm6225_drvdata = {
+	.no_phy_retention = true,
+};
+
 static const struct ufs_qcom_drvdata ufs_qcom_sm8550_drvdata = {
 	.quirks = UFSHCD_QUIRK_BROKEN_LSDBS_CAP,
 	.no_phy_retention = true,
@@ -3083,7 +3119,9 @@ static const struct of_device_id ufs_qcom_of_match[] __maybe_unused = {
 	{ .compatible = "qcom,ufshc" },
 	{ .compatible = "qcom,eliza-ufshc", .data = &ufs_qcom_eliza_drvdata },
 	{ .compatible = "qcom,milos-ufshc", .data = &ufs_qcom_milos_drvdata },
+	{ .compatible = "qcom,sm6225-ufshc", .data = &ufs_qcom_sm6225_drvdata },
 	{ .compatible = "qcom,sm7250-ufshc", .data = &ufs_qcom_sm7250_drvdata },
+	{ .compatible = "qcom,sm8350-ufshc", .data = &ufs_qcom_eliza_drvdata },
 	{ .compatible = "qcom,sm8550-ufshc", .data = &ufs_qcom_sm8550_drvdata },
 	{ .compatible = "qcom,sm8650-ufshc", .data = &ufs_qcom_sm8550_drvdata },
 	{ .compatible = "qcom,sm8750-ufshc", .data = &ufs_qcom_eliza_drvdata },

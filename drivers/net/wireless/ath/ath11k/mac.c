@@ -10736,6 +10736,11 @@ int ath11k_mac_register(struct ath11k_base *ab)
 				ether_addr_copy(ar->mac_addr, mac_addr);
 			ar->mac_addr[4] += i;
 		}
+		if (!is_valid_ether_addr(ar->mac_addr)) {
+			ath11k_warn(ab, "invalid mac address %pM, using random\n",
+				    ar->mac_addr);
+			eth_random_addr(ar->mac_addr);
+		}
 
 		idr_init(&ar->txmgmt_idr);
 		spin_lock_init(&ar->txmgmt_idr_lock);

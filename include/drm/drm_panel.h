@@ -34,6 +34,7 @@ struct backlight_device;
 struct dentry;
 struct device_node;
 struct drm_connector;
+struct drm_display_mode;
 struct drm_panel_follower;
 struct drm_panel;
 struct display_timing;
@@ -306,6 +307,29 @@ struct drm_panel {
 	bool enabled;
 
 	/**
+	 * @followers_suppressed:
+	 *
+	 * If true, panel followers are kept unprepared/disabled across
+	 * prepare/enable (for example during an ambient-display redraw)
+	 * until cleared or drm_panel_wake_followers() is called.
+	 */
+	bool followers_suppressed;
+
+	/**
+	 * @followers_prepared:
+	 *
+	 * If true then followers have been notified of panel preparation.
+	 */
+	bool followers_prepared;
+
+	/**
+	 * @followers_enabled:
+	 *
+	 * If true then followers have been notified of panel enable.
+	 */
+	bool followers_enabled;
+
+	/**
 	 * @container: Pointer to the private driver struct embedding this
 	 * @struct drm_panel.
 	 */
@@ -355,6 +379,7 @@ void drm_panel_unprepare(struct drm_panel *panel);
 
 void drm_panel_enable(struct drm_panel *panel);
 void drm_panel_disable(struct drm_panel *panel);
+void drm_panel_wake_followers(struct drm_panel *panel);
 
 int drm_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector);
 

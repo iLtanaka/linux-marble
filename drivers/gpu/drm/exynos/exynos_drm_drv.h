@@ -149,6 +149,8 @@ struct exynos_drm_crtc_ops {
 	void (*disable_plane)(struct exynos_drm_crtc *crtc,
 			      struct exynos_drm_plane *plane);
 	void (*atomic_flush)(struct exynos_drm_crtc *crtc);
+	/* Command-mode scanout around the bridge chain's panel transitions. */
+	void (*set_trigger)(struct exynos_drm_crtc *crtc, bool enable);
 	void (*te_handler)(struct exynos_drm_crtc *crtc);
 };
 

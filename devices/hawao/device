@@ -1,0 +1,7 @@
+# Motorola Moto G42 (XT2233)
+name='Motorola Moto G42'
+vendor=qcom
+soc=sm6225
+# A version 3 boot image with only the kernel; the ramdisks and the device
+# tree that the bootloader boots are in vendor_boot, which stays as it is.
+boot=android-gki

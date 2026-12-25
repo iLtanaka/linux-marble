@@ -188,6 +188,15 @@ config QCOM_SMD_RPM
 	  Say M here if you want to include support for the Qualcomm RPM as a
 	  module. This will build a module called "qcom-smd-rpm".
 
+config QCOM_OPLUS_SENSOR_DEVINFO
+	bool "OPPO/OnePlus SLPI sensor description"
+	depends on QCOM_SMEM
+	help
+	  Fill Qualcomm SMEM item 130 from the "oneplus,sensor-devinfo"
+	  devicetree node so the OnePlus sensor drivers running on the
+	  SLPI enable their physical sensors. Built in so the item
+	  exists before the SLPI is booted.
+
 config QCOM_SMEM_STATE
 	bool
 
@@ -227,7 +236,19 @@ config QCOM_OPLUS_PROJECT
 	help
 	  Say yes here to read the project number, PCB version and RF variant
 	  that OnePlus bootloaders leave in SMEM, for the modem's storage
-	  service.
+	  service, and to give userspace the SMEM item newer OnePlus modems
+	  read their feature map from.
+
+config QCOM_MOTOROLA_MMI_UNIT_INFO
+	tristate "Motorola unit info for the modem"
+	depends on QCOM_SMEM && OF
+	help
+	  Motorola modem firmware shared by several phones reads which phone
+	  it runs on (device, radio variant, hardware revision) from SMEM
+	  item 134, which Motorola's kernel fills from what the bootloader
+	  passes. Without it the modem brings up no RF hardware. Say Y or M
+	  on Motorola Qualcomm phones such as the Moto G42; it must be set
+	  before the modem is started.
 
 config QCOM_SOCINFO
 	tristate "Qualcomm socinfo driver"

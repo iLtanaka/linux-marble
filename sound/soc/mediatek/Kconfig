@@ -373,6 +373,23 @@ config SND_SOC_MT8365_MT6357
 	  Select Y if you have such device.
 	  If unsure select "N".
 
+config SND_SOC_MT6897
+	tristate "ASoC support for MediaTek MT6897 chip"
+	depends on ARCH_MEDIATEK
+	select SND_SOC_MEDIATEK
+	help
+	  This adds the ASoC AFE platform driver for MediaTek MT6897
+	  (Dimensity 8300) SoCs.
+
+config SND_SOC_MT6897_MT6368
+	tristate "ASoC Audio driver for MT6897 with MT6368 and AW88395 codecs"
+	depends on SND_SOC_MT6897 && I2C && SPMI
+	select SND_SOC_MT6368
+	select SND_SOC_AW88395
+	help
+	  This adds the ASoC machine driver for MediaTek MT6897 devices
+	  with MT6368 PMIC codec and AW88394/AW88395 smart speaker amps.
+
 config SND_SOC_MT8196
 	tristate "ASoC support for Mediatek MT8196 chip"
 	depends on ARCH_MEDIATEK

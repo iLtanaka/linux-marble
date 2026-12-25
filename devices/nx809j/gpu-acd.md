@@ -27,23 +27,27 @@ What it takes, all in perpetua:
 - `gpucc-kaanapali` keeps GPU_CC_CB_CLK and GPU_CC_SLEEP_CLK on, as stock's
   gpucc-canoe does.
 
-### The boot fallback
+### The first GMU boot
 
-The first GMU boot after power-on still fails, on every boot:
+Since 2026-12-18 (devices-573) msm does not load the GPU for its own
+in-kernel clients (`drm/msm: don't load the GPU for in-kernel DRM clients`).
+The first GMU boot comes from Denial's open, at about 4.4 s, after the
+display scans out, and it succeeds: no GMU error in the uptime.
+
+Before that, the first boot came from msm's fbdev client while the driver
+probed, at about 2 s, and failed on every boot:
 
     GMU error 115 at line 1713 in ResMgrCalibrateDcvsLvl
     GMU failed while coming up; the GPU comes up on the next open
     gpu hw init failed: -11
 
-The GMU fails the DCVS calibration of the first level it is asked for, then
-stops answering. msm's first open of the GPU (its own fbdev client, while
-the driver probes) gives up about 10 ms after the GMU firmware loads. The
-next open loads the GPU; here that is Denial at about 2.6 s. Nothing else
-in the uptime logs a GMU error. GPU recoveries and runtime suspends come up
-cleanly.
+The GMU failed the DCVS calibration of the first level it was asked for,
+then stopped answering; the next open loaded the GPU. That fallback stays:
+an open made before the display is up would still hit it. GPU recoveries
+and runtime suspends come up cleanly.
 
-The level whose calibration failed stays halved by ACD for the whole
-uptime. That is why the first vote goes to 160 MHz, which has no ACD.
+A level whose calibration fails stays halved by ACD for the whole uptime.
+That is why the first vote goes to 160 MHz, which has no ACD.
 
 ## How to measure
 
@@ -65,7 +69,8 @@ Stock Android (kgsl) scales at every level with the same load.
   CLX on, as kgsl does. Hold CLX back until after the zap shader, and every
   ACD level from 500 MHz up is halved for the whole uptime, even across GPU
   recoveries.
-- The calibration of the first level fails on every boot we tried:
+- Made inside msm's probe, the calibration of the first level failed on
+  every boot we tried:
   - The level does not matter: 1200 and 160 MHz both fail.
   - Neither does the response timeout: 10 s gives no answer either.
 - Stock's first boot logs no error. Its GMU firmware loads at 3.64 s and the
@@ -103,18 +108,16 @@ Stock Android (kgsl) scales at every level with the same load.
 
 ## Next lead
 
-What fails is the first GMU boot made inside msm's probe. Any open made
-after that load has returned works, however soon after. The difference we
-can see is the display: it starts scanning out right after the failed load,
-and stock boots its GMU after its display is up. It raises MMCX and MX, and
-the DDR and LLCC bandwidth.
+What failed was the first GMU boot made inside msm's probe. Any open made
+after that load had returned worked, however soon after. The difference we
+could see was the display: it starts scanning out right after the failed
+load, and stock boots its GMU after its display is up. It raises MMCX and MX,
+and the DDR and LLCC bandwidth.
 
-The next decisive test is to skip the GPU load in msm's in-kernel client
-open, so that the first boot comes from Denial's open:
-
-- If that boot succeeds, isolate which display vote the calibration needs:
-  MX level, MMCX, or the bus bandwidth. Then vote it before the first GMU
-  boot.
-- If it fails too, the difference lies in the load path itself, and
-  rebuilding kgsl's hwsched bring-up (GMU memory requests, warmboot scratch)
-  is what remains.
+The decisive test, skipping the GPU load in msm's in-kernel client open so
+that the first boot comes from Denial's open, passed on devices-573: that
+boot succeeds. So the calibration depends on something the running display
+provides. What is left is to isolate which display vote it needs (MX level,
+MMCX, or the bus bandwidth) and vote it before the first GMU boot, so that
+the GPU no longer depends on the display being up. Not yet re-run on
+devices-573: the vkload sweep.

@@ -300,7 +300,8 @@ static int wcd937x_rx_clk_enable(struct snd_soc_component *component)
 {
 	struct wcd937x_priv *wcd937x = snd_soc_component_get_drvdata(component);
 
-	if (atomic_read(&wcd937x->rx_clk_cnt))
+	/* One count per RX DAC: each takes it at PRE_PMU, drops it at POST_PMD */
+	if (atomic_inc_return(&wcd937x->rx_clk_cnt) > 1)
 		return 0;
 
 	snd_soc_component_update_bits(component, WCD937X_DIGITAL_CDC_DIG_CLK_CTL, BIT(3), BIT(3));
@@ -310,8 +311,6 @@ static int wcd937x_rx_clk_enable(struct snd_soc_component *component)
 	snd_soc_component_update_bits(component, WCD937X_DIGITAL_CDC_RX1_CTL, BIT(6), 0x00);
 	snd_soc_component_update_bits(component, WCD937X_DIGITAL_CDC_RX2_CTL, BIT(6), 0x00);
 	snd_soc_component_update_bits(component, WCD937X_DIGITAL_CDC_ANA_CLK_CTL, BIT(1), BIT(1));
-
-	atomic_inc(&wcd937x->rx_clk_cnt);
 
 	return 0;
 }
@@ -325,7 +324,8 @@ static int wcd937x_rx_clk_disable(struct snd_soc_component *component)
 		return 0;
 	}
 
-	atomic_dec(&wcd937x->rx_clk_cnt);
+	if (!atomic_dec_and_test(&wcd937x->rx_clk_cnt))
+		return 0;
 
 	snd_soc_component_update_bits(component, WCD937X_ANA_RX_SUPPLIES, BIT(0), 0x00);
 	snd_soc_component_update_bits(component, WCD937X_DIGITAL_CDC_ANA_CLK_CTL, BIT(1), 0x00);
@@ -403,6 +403,7 @@ static int wcd937x_codec_hphl_dac_event(struct snd_soc_dapm_widget *w,
 		snd_soc_component_update_bits(component,
 					      WCD937X_HPH_NEW_INT_RDAC_HD2_CTL_L,
 					      0x0f, BIT(0));
+		wcd937x_rx_clk_disable(component);
 		break;
 	}
 
@@ -472,6 +473,7 @@ static int wcd937x_codec_hphr_dac_event(struct snd_soc_dapm_widget *w,
 		snd_soc_component_update_bits(component,
 					      WCD937X_HPH_NEW_INT_RDAC_HD2_CTL_R,
 					      0x0f, BIT(0));
+		wcd937x_rx_clk_disable(component);
 		break;
 	}
 
@@ -527,6 +529,7 @@ static int wcd937x_codec_ear_dac_event(struct snd_soc_dapm_widget *w,
 			snd_soc_component_update_bits(component,
 						      WCD937X_DIGITAL_CDC_COMP_CTL_0,
 						      BIT(1), 0x00);
+		wcd937x_rx_clk_disable(component);
 		break;
 	}
 
@@ -569,6 +572,7 @@ static int wcd937x_codec_aux_dac_event(struct snd_soc_dapm_widget *w,
 		snd_soc_component_update_bits(component,
 					      WCD937X_AUX_AUXPA,
 					      BIT(4), 0x00);
+		wcd937x_rx_clk_disable(component);
 		break;
 	}
 
@@ -593,9 +597,10 @@ static int wcd937x_codec_enable_hphr_pa(struct snd_soc_dapm_widget *w,
 					      BIT(4), BIT(4));
 		usleep_range(100, 110);
 		set_bit(HPH_PA_DELAY, &wcd937x->status_mask);
+		/* Watchdog on with HOLD_OFF (BIT(4)), as downstream */
 		snd_soc_component_update_bits(component,
 					      WCD937X_DIGITAL_PDM_WD_CTL1,
-					      0x07, 0x03);
+					      0x17, 0x13);
 		break;
 	case SND_SOC_DAPM_POST_PMU:
 		if (test_bit(HPH_PA_DELAY, &wcd937x->status_mask)) {
@@ -631,7 +636,7 @@ static int wcd937x_codec_enable_hphr_pa(struct snd_soc_dapm_widget *w,
 
 		wcd_mbhc_event_notify(wcd937x->wcd_mbhc, WCD_EVENT_POST_HPHR_PA_OFF);
 		snd_soc_component_update_bits(component,
-					      WCD937X_DIGITAL_PDM_WD_CTL1, 0x07, 0x00);
+					      WCD937X_DIGITAL_PDM_WD_CTL1, 0x17, 0x00);
 		snd_soc_component_update_bits(component, WCD937X_ANA_HPH,
 					      BIT(4), 0x00);
 		wcd_clsh_ctrl_set_state(wcd937x->clsh_info,
@@ -662,8 +667,9 @@ static int wcd937x_codec_enable_hphl_pa(struct snd_soc_dapm_widget *w,
 					      BIT(5), BIT(5));
 		usleep_range(100, 110);
 		set_bit(HPH_PA_DELAY, &wcd937x->status_mask);
+		/* Watchdog on with HOLD_OFF (BIT(4)), as downstream */
 		snd_soc_component_update_bits(component,
-					      WCD937X_DIGITAL_PDM_WD_CTL0, 0x07, 0x03);
+					      WCD937X_DIGITAL_PDM_WD_CTL0, 0x17, 0x13);
 		break;
 	case SND_SOC_DAPM_POST_PMU:
 		if (test_bit(HPH_PA_DELAY, &wcd937x->status_mask)) {
@@ -699,7 +705,7 @@ static int wcd937x_codec_enable_hphl_pa(struct snd_soc_dapm_widget *w,
 
 		wcd_mbhc_event_notify(wcd937x->wcd_mbhc, WCD_EVENT_POST_HPHL_PA_OFF);
 		snd_soc_component_update_bits(component,
-					      WCD937X_DIGITAL_PDM_WD_CTL0, 0x07, 0x00);
+					      WCD937X_DIGITAL_PDM_WD_CTL0, 0x17, 0x00);
 		snd_soc_component_update_bits(component,
 					      WCD937X_ANA_HPH, BIT(5), 0x00);
 		wcd_clsh_ctrl_set_state(wcd937x->clsh_info,
@@ -849,12 +855,10 @@ static int wcd937x_enable_rx1(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 
-	if (event == SND_SOC_DAPM_POST_PMD) {
-		wcd937x_rx_clk_disable(component);
+	if (event == SND_SOC_DAPM_POST_PMD)
 		snd_soc_component_update_bits(component,
 					      WCD937X_DIGITAL_CDC_DIG_CLK_CTL,
 					      BIT(0), 0x00);
-	}
 
 	return 0;
 }
@@ -864,12 +868,10 @@ static int wcd937x_enable_rx2(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 
-	if (event == SND_SOC_DAPM_POST_PMD) {
-		wcd937x_rx_clk_disable(component);
+	if (event == SND_SOC_DAPM_POST_PMD)
 		snd_soc_component_update_bits(component,
 					      WCD937X_DIGITAL_CDC_DIG_CLK_CTL,
 					      BIT(1), 0x00);
-	}
 
 	return 0;
 }
@@ -882,7 +884,6 @@ static int wcd937x_enable_rx3(struct snd_soc_dapm_widget *w,
 
 	if (event == SND_SOC_DAPM_POST_PMD) {
 		usleep_range(6000, 6010);
-		wcd937x_rx_clk_disable(component);
 		snd_soc_component_update_bits(component,
 					      WCD937X_DIGITAL_CDC_DIG_CLK_CTL,
 					      BIT(2), 0x00);

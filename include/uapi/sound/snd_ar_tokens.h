@@ -57,6 +57,22 @@ enum ar_event_types {
  */
 #define SND_SOC_AR_TPLG_FE_BE_GRAPH_CTL_MIX	256
 #define SND_SOC_AR_TPLG_VOL_CTL			257
+/*
+ * Module parameter control: a TLV bytes control (ops and extops get/put 258,
+ * info "bytes", access tlv_read tlv_write tlv_callback) whose private data
+ * gives AR_TKN_U32_MODULE_INSTANCE_ID, the module instance it reaches while a
+ * graph holding the module is open. The TLV container is
+ * [u32 opcode][u32 length][length bytes]:
+ *  write 0x01001006 (APM_CMD_SET_CFG) + parameter list: set the parameters;
+ *  write 0x01001007 (APM_CMD_GET_CFG) + parameter list, each param_size the
+ *	room for its value: query them, the reply kept for the next read;
+ *  read: 0x02001000 (APM_CMD_RSP_GET_CFG) + [u32 status][parameter list] of
+ *	the last query, opcode and length 0 when there is none.
+ * A parameter list is the in-band APM layout: per parameter the instance ID,
+ * parameter ID, size and error code words, size bytes of value (a multiple of
+ * 4), padding to 8 bytes. Every parameter must address the control's module.
+ */
+#define SND_SOC_AR_TPLG_MODULE_PARAM_CTL	258
 
 /*
  * %AR_TKN_U32_SUB_GRAPH_INSTANCE_ID:		Sub Graph Instance Id
@@ -144,6 +160,10 @@ enum ar_event_types {
  *
  * %AR_TKN_U32_MODULE_FMT_BIT_DEPTH:		bit depth
  *
+ * %AR_TKN_U32_MODULE_FMT_BITS_PER_SAMPLE:	sample container size in bits
+ *
+ * %AR_TKN_U32_MODULE_FMT_Q_FACTOR:		PCM Q factor
+ *
  * %AR_TKN_U32_MODULE_SD_LINE_IDX:		I2S serial data line idx
  *						I2S_SD0 = 1,
  *						I2S_SD1 = 2,
@@ -222,6 +242,9 @@ enum ar_event_types {
  *						AR_AUDIO_IF_CLK_NORMAL = 0,
  *						AR_AUDIO_IF_CLK_INVERTED = 1
  *
+ * %AR_TKN_U32_MODULE_HW_INTF_CLK_ATTRI:	clock attribute of
+ *						PARAM_ID_HW_INTF_CLK_CFG; 0 omits the parameter
+ *
  * %AR_TKN_DAI_INDEX:				dai index
  *
  */
@@ -233,6 +256,21 @@ enum ar_event_types {
 #define AR_TKN_U32_SUB_GRAPH_PERF_MODE		3
 #define AR_TKN_U32_SUB_GRAPH_DIRECTION		4
 #define AR_TKN_U32_SUB_GRAPH_SCENARIO_ID	5
+
+/*
+ * Control link tokens: a link between the control ports of two modules of a
+ * graph, given to the DSP when the graph opens. A link has an ID, the
+ * instance and port ID of both peers and up to four intents.
+ */
+#define AR_TKN_U32_CONTROL_LINK_IID		50
+#define AR_TKN_U32_CONTROL_LINK_PEER1_MOD_IID	51
+#define AR_TKN_U32_CONTROL_LINK_PEER1_MOD_PORT_ID	52
+#define AR_TKN_U32_CONTROL_LINK_PEER2_MOD_IID	53
+#define AR_TKN_U32_CONTROL_LINK_PEER2_MOD_PORT_ID	54
+#define AR_TKN_U32_CONTROL_LINK_INTENT0		55
+#define AR_TKN_U32_CONTROL_LINK_INTENT1		56
+#define AR_TKN_U32_CONTROL_LINK_INTENT2		57
+#define AR_TKN_U32_CONTROL_LINK_INTENT3		58
 
 /* Container Tokens */
 #define AR_TKN_U32_CONTAINER_INSTANCE_ID	100
@@ -309,6 +347,9 @@ enum ar_event_types {
 #define AR_TKN_U16_MODULE_BIT_CLK_TYPE		274
 #define AR_TKN_U8_MODULE_INV_INT_BIT_CLK	275
 #define AR_TKN_U8_MODULE_INV_EXT_BIT_CLK	276
+#define AR_TKN_U32_MODULE_FMT_BITS_PER_SAMPLE	279
+#define AR_TKN_U32_MODULE_FMT_Q_FACTOR		280
+#define AR_TKN_U32_MODULE_HW_INTF_CLK_ATTRI	281
 
 #define AR_AUDIO_IF_SYNC_SRC_EXTERNAL		0
 #define AR_AUDIO_IF_SYNC_SRC_INTERNAL		1
@@ -334,6 +375,14 @@ enum ar_event_types {
 #define AR_AUDIO_IF_CLK_INVERTED		1
 
 #define SND_SOC_AR_TPLG_MODULE_CFG_TYPE 0x01001006
+/*
+ * AMDB registration of a dynamically loaded module, in a module widget's
+ * private data with the same header: the payload of AMDB_CMD_REGISTER_MODULES
+ * (proc_domain, num_modules, struct_version = 1, then per module the 16-bit
+ * interface type 2 and version 3, module type, module ID, 16-bit file name and
+ * tag lengths, an error code word, the file name, the tag, padding to 4 bytes).
+ */
+#define SND_SOC_AR_TPLG_AMDB_REG_TYPE	0x0100101E
 struct audioreach_module_priv_data {
 	__le32 size;	/* size in bytes of the array, including all elements */
 	__le32 type;	/* SND_SOC_AR_TPLG_MODULE_CFG_TYPE */

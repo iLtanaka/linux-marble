@@ -43,7 +43,7 @@
 		 * A panic reboots, so an unattended phone comes back. bootconfig:
 		 * the bootloader's androidboot properties, the slot among them.
 		 */
-		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused bootconfig";
+		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused bootconfig mem_sleep_default=s2idle";
 
 		/*
 		 * The bootloader passes the vendor_boot ramdisk followed by the
@@ -942,6 +942,13 @@
 	status = "okay";
 };
 
+&iris {
+	/* modem_b's image/, beside the ADSP and the zap shader. */
+	firmware-name = "qcom/eliza/motorola/roadstr/vpu30_2v.mbn";
+
+	status = "okay";
+};
+
 &lpass_tlmm {
 	lpi_i2s0_default: lpi-i2s0-default-state {
 		clk-pins {
@@ -1338,6 +1345,20 @@
 		drive-strength = <2>;
 		bias-pull-up;
 	};
+
+	qup_uart5_sleep_tx: qup-uart5-sleep-tx-state {
+		pins = "gpio134";
+		function = "qup1_se5";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	qup_uart5_sleep_rx: qup-uart5-sleep-rx-state {
+		pins = "gpio135";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
 };
 
 /*
@@ -1345,6 +1366,13 @@
  * host does not request it.
  */
 &uart5 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 358 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 135 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-0 = <&qup_uart5_default>, <&qup_uart5_cts_rts>;
+	pinctrl-1 = <&qup_uart5_sleep_tx>, <&qup_uart5_sleep_rx>,
+		    <&qup_uart5_cts_rts>;
+	pinctrl-names = "default", "sleep";
 	status = "okay";
 
 	bluetooth: bluetooth {

@@ -56,6 +56,7 @@
 #define PCS_LANE_L2_ENTRY		0x150
 #define PCS_LANE_RC			0x154
 #define PCS_LANE_L2_PD_DELAY		0x170
+#define PCS_PLL_BIAS_OFF_DELAY		0x190
 
 struct gs101_pcie_phy_reg {
 	u16 off;
@@ -118,7 +119,63 @@ static const struct gs101_pcie_phy_reg gs101_pma_lane[] = {
 	{ 0x440, 0x04 },
 };
 
+/* gs201 (38.4 MHz TCXO) PMA extensions and lane table */
+static const struct gs101_pcie_phy_reg gs201_pma_cmn_clk[] = {
+	{ 0x0ac, 0x34 }, { 0x0b4, 0x34 }, { 0x0e0, 0x50 }, { 0x0f4, 0x00 },
+	{ 0x0f8, 0x08 }, { 0x104, 0xa0 }, { 0x11c, 0x19 }, { 0x124, 0x17 },
+	{ 0x220, 0x41 },
+};
+
+static const struct gs101_pcie_phy_reg gs201_pma_lane[] = {
+	{ 0x02c, 0x08 }, { 0x030, 0x24 }, { 0x078, 0x80 }, { 0x094, 0x40 },
+	{ 0x0c0, 0x00 }, { 0x0f4, 0x30 }, { 0x108, 0x05 }, { 0x10c, 0xe0 },
+	{ 0x114, 0xd4 }, { 0x11c, 0xd3 }, { 0x120, 0xce }, { 0x124, 0x01 },
+	{ 0x128, 0x35 }, { 0x12c, 0xba }, { 0x130, 0x41 }, { 0x134, 0x15 },
+	{ 0x138, 0x13 }, { 0x13c, 0x4e }, { 0x148, 0x43 }, { 0x14c, 0xfc },
+	{ 0x154, 0x10 }, { 0x158, 0x69 }, { 0x164, 0x40 }, { 0x1b4, 0xf6 },
+	{ 0x1c0, 0x2d }, { 0x1c4, 0xb7 }, { 0x1cc, 0x3c }, { 0x1dc, 0x7e },
+	{ 0x240, 0x02 }, { 0x270, 0x26 }, { 0x274, 0x00 },
+	{ 0x340, 0x06 }, { 0x344, 0x06 }, { 0x348, 0x04 }, { 0x34c, 0x03 },
+	{ 0x350, 0x03 }, { 0x354, 0x03 }, { 0x358, 0x03 }, { 0x35c, 0x03 },
+	{ 0x410, 0x1b }, { 0x444, 0x10 }, { 0x448, 0x10 }, { 0x44c, 0x10 },
+	{ 0x450, 0x10 }, { 0x454, 0x02 }, { 0x458, 0x02 }, { 0x45c, 0x02 },
+	{ 0x460, 0x02 }, { 0x46c, 0x02 }, { 0x470, 0x02 }, { 0x4a8, 0xe7 },
+	{ 0x4ac, 0x00 }, { 0x4b0, 0x0e }, { 0x4cc, 0x1c }, { 0x4d4, 0x05 },
+	{ 0x4d8, 0x77 }, { 0x4dc, 0x7a }, { 0x5b4, 0x2f },
+	/* RX tuning */
+	{ 0x0fc, 0x80 }, { 0x114, 0xf4 }, { 0x11c, 0xd3 }, { 0x120, 0xca },
+	{ 0x128, 0x3d }, { 0x12c, 0xb8 }, { 0x130, 0x41 }, { 0x134, 0x17 },
+	{ 0x13c, 0x4c }, { 0x148, 0x73 }, { 0x14c, 0xfc }, { 0x16c, 0x55 },
+	{ 0x188, 0x78 }, { 0x194, 0x3b }, { 0x1b4, 0xf6 }, { 0x1c4, 0xff },
+	{ 0x1c8, 0x20 }, { 0x208, 0x2f }, { 0x39c, 0x3f },
+	/* TX termination and driver current */
+	{ 0x1cc, 0x00 }, { 0x4d8, 0xff }, { 0x4dc, 0x6e },
+	{ 0x02c, 0x0f }, { 0x030, 0x60 }, { 0x034, 0x7e },
+	/* Auto FBB */
+	{ 0x408, 0x00 }, { 0x410, 0x09 }, { 0x440, 0x04 }, { 0x470, 0x00 },
+	/* DFE */
+	{ 0x1b4, 0x76 },
+};
+
+static const struct gs101_pcie_phy_reg gs201_pma_lane_clk[] = {
+	{ 0x3cc, 0x41 }, { 0x3d4, 0x41 }, { 0x3dc, 0x68 }, { 0x3e0, 0x00 },
+	{ 0x3e4, 0xd0 },
+};
+
+struct gs101_pcie_phy_soc {
+	const struct gs101_pcie_phy_reg *pma_cmn_clk;
+	size_t pma_cmn_clk_len;
+	const struct gs101_pcie_phy_reg *pma_lane;
+	size_t pma_lane_len;
+	const struct gs101_pcie_phy_reg *pma_lane_clk;
+	size_t pma_lane_clk_len;
+	bool pll_bias_off_delay;
+	bool no_isolate_on_exit;
+	bool supplies_optional;
+};
+
 struct gs101_pcie_phy {
+	const struct gs101_pcie_phy_soc *soc;
 	void __iomem *pma;
 	void __iomem *pcs;
 	struct regmap *pmu;
@@ -126,6 +183,7 @@ struct gs101_pcie_phy {
 	struct clk_bulk_data *clks;
 	int num_clks;
 	struct regulator_bulk_data supplies[2];
+	unsigned int num_supplies;
 };
 
 static void gs101_pcie_phy_write_table(void __iomem *base,
@@ -138,13 +196,23 @@ static void gs101_pcie_phy_write_table(void __iomem *base,
 		writel(regs[i].val, base + regs[i].off);
 }
 
-static void gs101_pcie_phy_pcs_rmw(struct gs101_pcie_phy *phy, u32 reg,
+static unsigned int gs101_pcie_phy_lanes(struct phy *p)
+{
+	u32 width = p->attrs.bus_width;
+
+	if (!width || width > GS101_PCIE_PHY_LANES)
+		return GS101_PCIE_PHY_LANES;
+	return width;
+}
+
+static void gs101_pcie_phy_pcs_rmw(struct gs101_pcie_phy *phy,
+				   unsigned int lanes, u32 reg,
 				   u32 clr, u32 set)
 {
 	unsigned int lane;
 	u32 val;
 
-	for (lane = 0; lane < GS101_PCIE_PHY_LANES; lane++) {
+	for (lane = 0; lane < lanes; lane++) {
 		void __iomem *addr = phy->pcs + lane * GS101_PCIE_PHY_LANE_OFFSET + reg;
 
 		val = readl(addr);
@@ -154,12 +222,12 @@ static void gs101_pcie_phy_pcs_rmw(struct gs101_pcie_phy *phy, u32 reg,
 	}
 }
 
-static void gs101_pcie_phy_pcs_write(struct gs101_pcie_phy *phy, u32 reg,
-				     u32 val)
+static void gs101_pcie_phy_pcs_write(struct gs101_pcie_phy *phy,
+				     unsigned int lanes, u32 reg, u32 val)
 {
 	unsigned int lane;
 
-	for (lane = 0; lane < GS101_PCIE_PHY_LANES; lane++)
+	for (lane = 0; lane < lanes; lane++)
 		writel(val, phy->pcs + lane * GS101_PCIE_PHY_LANE_OFFSET + reg);
 }
 
@@ -169,7 +237,7 @@ static int gs101_pcie_phy_init(struct phy *p)
 	unsigned int i;
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(phy->supplies), phy->supplies);
+	ret = regulator_bulk_enable(phy->num_supplies, phy->supplies);
 	if (ret)
 		return ret;
 
@@ -193,7 +261,8 @@ static int gs101_pcie_phy_init(struct phy *p)
 	writel(PMA_CMN_INPUT_CLK_INIT, phy->pma + PMA_CMN_INPUT_CLK);
 
 	/* Keep the PCS clock mux from glitching across the resets. */
-	gs101_pcie_phy_pcs_rmw(phy, PCS_LANE_MUX, 0, PCS_MUX_GLITCH_WA);
+	gs101_pcie_phy_pcs_rmw(phy, gs101_pcie_phy_lanes(p),
+			       PCS_LANE_MUX, 0, PCS_MUX_GLITCH_WA);
 
 	return 0;
 
@@ -201,32 +270,48 @@ err_isolate:
 	regmap_update_bits(phy->pmu, phy->pmu_offset,
 			   PMU_PCIE_PHY_ISOLATION_OFF, 0);
 err_supplies:
-	regulator_bulk_disable(ARRAY_SIZE(phy->supplies), phy->supplies);
+	regulator_bulk_disable(phy->num_supplies, phy->supplies);
 	return ret;
 }
 
 static int gs101_pcie_phy_power_on(struct phy *p)
 {
 	struct gs101_pcie_phy *phy = phy_get_drvdata(p);
+	unsigned int lanes = gs101_pcie_phy_lanes(p);
 	unsigned int lane;
 
 	gs101_pcie_phy_write_table(phy->pma, gs101_pma_cmn,
 				   ARRAY_SIZE(gs101_pma_cmn));
-	for (lane = 0; lane < GS101_PCIE_PHY_LANES; lane++)
+	if (phy->soc->pma_cmn_clk)
+		gs101_pcie_phy_write_table(phy->pma, phy->soc->pma_cmn_clk,
+					   phy->soc->pma_cmn_clk_len);
+
+	for (lane = 0; lane < lanes; lane++)
 		gs101_pcie_phy_write_table(phy->pma + GS101_PCIE_PHY_LANE_OFFSET +
 					   lane * GS101_PCIE_PHY_LANE_OFFSET,
-					   gs101_pma_lane,
-					   ARRAY_SIZE(gs101_pma_lane));
+					   phy->soc->pma_lane,
+					   phy->soc->pma_lane_len);
+
+	if (phy->soc->pma_lane_clk)
+		for (lane = 0; lane < GS101_PCIE_PHY_LANES; lane++)
+			gs101_pcie_phy_write_table(phy->pma +
+						   GS101_PCIE_PHY_LANE_OFFSET +
+						   lane * GS101_PCIE_PHY_LANE_OFFSET,
+						   phy->soc->pma_lane_clk,
+						   phy->soc->pma_lane_clk_len);
 
 	/* No bifurcation, root complex, L2 entry and power-down delay. */
-	gs101_pcie_phy_pcs_write(phy, PCS_LANE_AGGREGATION, 0);
-	gs101_pcie_phy_pcs_write(phy, PCS_LANE_RC, 0x700d5);
-	gs101_pcie_phy_pcs_write(phy, PCS_LANE_L2_ENTRY, 0x300ff);
-	gs101_pcie_phy_pcs_write(phy, PCS_LANE_L2_PD_DELAY, 0x40);
+	gs101_pcie_phy_pcs_write(phy, lanes, PCS_LANE_AGGREGATION, 0);
+	gs101_pcie_phy_pcs_write(phy, lanes, PCS_LANE_RC, 0x700d5);
+	gs101_pcie_phy_pcs_write(phy, lanes, PCS_LANE_L2_ENTRY, 0x300ff);
+	gs101_pcie_phy_pcs_write(phy, lanes, PCS_LANE_L2_PD_DELAY, 0x40);
 
 	/* Gate the ERIO clock in L1.2. */
-	gs101_pcie_phy_pcs_rmw(phy, PCS_LANE_MUX, PCS_ERIO_CLK_GATE_MASK,
-			       PCS_ERIO_CLK_GATE_L12);
+	gs101_pcie_phy_pcs_rmw(phy, lanes, PCS_LANE_MUX,
+			       PCS_ERIO_CLK_GATE_MASK, PCS_ERIO_CLK_GATE_L12);
+
+	if (phy->soc->pll_bias_off_delay)
+		writel(0x100b0808, phy->pcs + PCS_PLL_BIAS_OFF_DELAY);
 
 	return 0;
 }
@@ -269,14 +354,15 @@ static int gs101_pcie_phy_power_off(struct phy *p)
 static int gs101_pcie_phy_exit(struct phy *p)
 {
 	struct gs101_pcie_phy *phy = phy_get_drvdata(p);
-	int ret;
+	int ret = 0;
 
 	clk_bulk_disable_unprepare(phy->num_clks, phy->clks);
 
-	ret = regmap_update_bits(phy->pmu, phy->pmu_offset,
-				 PMU_PCIE_PHY_ISOLATION_OFF, 0);
+	if (!phy->soc->no_isolate_on_exit)
+		ret = regmap_update_bits(phy->pmu, phy->pmu_offset,
+					 PMU_PCIE_PHY_ISOLATION_OFF, 0);
 
-	regulator_bulk_disable(ARRAY_SIZE(phy->supplies), phy->supplies);
+	regulator_bulk_disable(phy->num_supplies, phy->supplies);
 
 	return ret;
 }
@@ -302,6 +388,7 @@ static int gs101_pcie_phy_probe(struct platform_device *pdev)
 	if (!phy)
 		return -ENOMEM;
 
+	phy->soc = device_get_match_data(dev);
 	phy->pma = devm_platform_ioremap_resource_byname(pdev, "pma");
 	if (IS_ERR(phy->pma))
 		return PTR_ERR(phy->pma);
@@ -322,12 +409,18 @@ static int gs101_pcie_phy_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, phy->num_clks,
 				     "failed to get clocks\n");
 
-	phy->supplies[0].supply = "vdd085";
-	phy->supplies[1].supply = "vdd18";
-	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(phy->supplies),
-				      phy->supplies);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to get supplies\n");
+	if (!phy->soc->supplies_optional ||
+	    of_property_present(dev->of_node, "vdd085-supply") ||
+	    of_property_present(dev->of_node, "vdd18-supply")) {
+		phy->supplies[0].supply = "vdd085";
+		phy->supplies[1].supply = "vdd18";
+		phy->num_supplies = ARRAY_SIZE(phy->supplies);
+		ret = devm_regulator_bulk_get(dev, phy->num_supplies,
+					      phy->supplies);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to get supplies\n");
+	}
 
 	generic_phy = devm_phy_create(dev, NULL, &gs101_pcie_phy_ops);
 	if (IS_ERR(generic_phy))
@@ -341,8 +434,26 @@ static int gs101_pcie_phy_probe(struct platform_device *pdev)
 	return PTR_ERR_OR_ZERO(provider);
 }
 
+static const struct gs101_pcie_phy_soc gs101_pcie_phy_soc = {
+	.pma_lane = gs101_pma_lane,
+	.pma_lane_len = ARRAY_SIZE(gs101_pma_lane),
+};
+
+static const struct gs101_pcie_phy_soc gs201_pcie_phy_soc = {
+	.pma_cmn_clk = gs201_pma_cmn_clk,
+	.pma_cmn_clk_len = ARRAY_SIZE(gs201_pma_cmn_clk),
+	.pma_lane = gs201_pma_lane,
+	.pma_lane_len = ARRAY_SIZE(gs201_pma_lane),
+	.pma_lane_clk = gs201_pma_lane_clk,
+	.pma_lane_clk_len = ARRAY_SIZE(gs201_pma_lane_clk),
+	.pll_bias_off_delay = true,
+	.no_isolate_on_exit = true,
+	.supplies_optional = true,
+};
+
 static const struct of_device_id gs101_pcie_phy_of_match[] = {
-	{ .compatible = "google,gs101-pcie-phy" },
+	{ .compatible = "google,gs101-pcie-phy", .data = &gs101_pcie_phy_soc },
+	{ .compatible = "google,gs201-pcie-phy", .data = &gs201_pcie_phy_soc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gs101_pcie_phy_of_match);

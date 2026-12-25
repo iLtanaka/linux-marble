@@ -16,7 +16,9 @@ description:
 
 properties:
   compatible:
-    const: google,gs101-pcie-phy
+    enum:
+      - google,gs101-pcie-phy
+      - google,gs201-pcie-phy
 
   reg:
     items:
@@ -29,18 +31,22 @@ properties:
       - const: pcs
 
   clocks:
-    items:
-      - description: PIPE PAL APB clock
-      - description: PHY Q-channel APB clock
-      - description: PHY debug APB clock
-      - description: PHY reference clock
+    minItems: 4
+    maxItems: 5
 
   clock-names:
-    items:
-      - const: pipe-pal
-      - const: qch
-      - const: udbg
-      - const: ref
+    oneOf:
+      - items:
+          - const: pipe-pal
+          - const: qch
+          - const: udbg
+          - const: ref
+      - items:
+          - const: ref
+          - const: udbg
+          - const: pipe-pal
+          - const: qch
+          - const: pclkm
 
   "#phy-cells":
     const: 0
@@ -68,8 +74,16 @@ required:
   - clock-names
   - "#phy-cells"
   - samsung,pmu-syscon
-  - vdd085-supply
-  - vdd18-supply
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: google,gs101-pcie-phy
+    then:
+      required:
+        - vdd085-supply
+        - vdd18-supply
 
 additionalProperties: false
 

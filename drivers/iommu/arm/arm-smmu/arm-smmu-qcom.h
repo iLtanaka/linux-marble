@@ -6,9 +6,12 @@
 #ifndef _ARM_SMMU_QCOM_H
 #define _ARM_SMMU_QCOM_H
 
+struct workqueue_struct;
+
 struct qcom_smmu {
 	struct arm_smmu_device smmu;
 	const struct qcom_smmu_match_data *data;
+	struct workqueue_struct *iris_reclaim;
 	bool bypass_quirk;
 	u8 bypass_cbndx;
 	u32 stall_enabled;

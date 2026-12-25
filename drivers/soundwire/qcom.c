@@ -221,6 +221,10 @@ struct qcom_swrm_ctrl {
 	u32 slave_status;
 	u32 wr_fifo_depth;
 	bool clock_stop_not_supported;
+	/* DT qcom,no-clock-stop: reset the bus on resume instead */
+	bool no_clock_stop;
+	bool sleep_suspended;
+	bool irq_disabled;
 };
 
 struct qcom_swrm_data {
@@ -719,7 +723,9 @@ static irqreturn_t qcom_swrm_irq_handler(int irq, void *dev_id)
 	u32 i;
 	int devnum;
 	int ret = IRQ_HANDLED;
-	clk_prepare_enable(ctrl->hclk);
+
+	if (clk_prepare_enable(ctrl->hclk))
+		return IRQ_NONE;
 
 	ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_STATUS],
 		       &intr_sts);
@@ -1411,14 +1417,16 @@ static int qcom_swrm_register_dais(struct qcom_swrm_ctrl *ctrl)
 		if (!dais[i].name)
 			return -ENOMEM;
 
-		if (i < ctrl->num_dout_ports)
+		if (i < ctrl->num_dout_ports) {
 			stream = &dais[i].playback;
-		else
+			stream->rates = SNDRV_PCM_RATE_48000;
+		} else {
 			stream = &dais[i].capture;
+			stream->rates = SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_48000;
+		}
 
 		stream->channels_min = 1;
 		stream->channels_max = 1;
-		stream->rates = SNDRV_PCM_RATE_48000;
 		stream->formats = SNDRV_PCM_FMTBIT_S16_LE;
 
 		dais[i].ops = &qcom_swrm_pdm_dai_ops;
@@ -1614,7 +1622,11 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 		goto err_init;
 	}
 
-	clk_prepare_enable(ctrl->hclk);
+	ret = clk_prepare_enable(ctrl->hclk);
+	if (ret) {
+		dev_err_probe(dev, ret, "unable to enable iface clock\n");
+		goto err_init;
+	}
 
 	ctrl->dev = dev;
 	dev_set_drvdata(&pdev->dev, ctrl);
@@ -1626,6 +1638,7 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	ctrl->bus.port_ops = &qcom_swrm_port_ops;
 	ctrl->bus.compute_params = &qcom_swrm_compute_params;
 	ctrl->bus.clk_stop_timeout = 300;
+	ctrl->no_clock_stop = of_property_read_bool(dev->of_node, "qcom,no-clock-stop");
 
 	ret = qcom_swrm_get_port_config(ctrl);
 	if (ret)
@@ -1651,10 +1664,13 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 
 	ctrl->reg_read(ctrl, SWRM_COMP_HW_VERSION, &ctrl->version);
 
+	/*
+	 * The trigger is the firmware's (level high): forcing another here
+	 * changes the mapping, and the next probe of this controller fails
+	 * to map the interrupt again ("type mismatch").
+	 */
 	ret = devm_request_threaded_irq(dev, ctrl->irq, NULL,
-					qcom_swrm_irq_handler,
-					IRQF_TRIGGER_RISING |
-					IRQF_ONESHOT,
+					qcom_swrm_irq_handler, IRQF_ONESHOT,
 					"soundwire", ctrl);
 	if (ret) {
 		dev_err(dev, "Failed to request soundwire irq\n");
@@ -1702,7 +1718,14 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_mark_last_busy(dev);
 	pm_runtime_set_active(dev);
-	pm_runtime_enable(dev);
+	/*
+	 * Disabled again at unbind: a controller probed again with runtime PM
+	 * still enabled would be resumed by its bus master device's probe,
+	 * before the bus is set up.
+	 */
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		goto err_master_add;
 
 #ifdef CONFIG_DEBUG_FS
 	ctrl->debugfs = debugfs_create_dir("qualcomm-sdw", ctrl->bus.debugfs);
@@ -1725,7 +1748,9 @@ static void qcom_swrm_remove(struct platform_device *pdev)
 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
 
 	sdw_bus_master_delete(&ctrl->bus);
-	clk_disable_unprepare(ctrl->hclk);
+	/* The clock is on while the controller is active */
+	if (!pm_runtime_status_suspended(&pdev->dev))
+		clk_disable_unprepare(ctrl->hclk);
 }
 
 static int __maybe_unused swrm_runtime_resume(struct device *dev)
@@ -1738,9 +1763,19 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
 			disable_irq_nosync(ctrl->wake_irq);
 	}
 
-	clk_prepare_enable(ctrl->hclk);
+	/*
+	 * Without its clock the controller's registers are not reachable: on
+	 * an ADSP-voted LPASS macro clock, a register access with the ADSP
+	 * stopped resets the SoC.
+	 */
+	ret = clk_prepare_enable(ctrl->hclk);
+	if (ret) {
+		dev_err(dev, "failed to enable clock: %d\n", ret);
+		return ret;
+	}
+	enable_irq(ctrl->irq);
 
-	if (ctrl->clock_stop_not_supported) {
+	if (ctrl->clock_stop_not_supported || ctrl->no_clock_stop) {
 		reinit_completion(&ctrl->enumeration);
 		ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
 		usleep_range(100, 105);
@@ -1799,7 +1834,7 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 	int ret;
 
 	swrm_wait_for_wr_fifo_done(ctrl);
-	if (!ctrl->clock_stop_not_supported) {
+	if (!ctrl->clock_stop_not_supported && !ctrl->no_clock_stop) {
 		/* Mask bus clash interrupt */
 		ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
 		if (ctrl->version < SWRM_VERSION_2_0_0)
@@ -1822,6 +1857,7 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 		}
 	}
 
+	disable_irq(ctrl->irq);
 	clk_disable_unprepare(ctrl->hclk);
 
 	usleep_range(300, 305);
@@ -1834,8 +1870,53 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
 	return 0;
 }
 
+static int swrm_suspend(struct device *dev)
+{
+	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+	int ret;
+
+	if (pm_runtime_status_suspended(dev))
+		return 0;
+
+	if (!ctrl->bus.stream_refcount) {
+		ret = swrm_runtime_suspend(dev);
+		if (!ret)
+			ctrl->sleep_suspended = true;
+		return ret;
+	}
+
+	/*
+	 * A SoundWire stream is intentionally kept alive across system sleep
+	 * (e.g., LPASS Island voice activation). Keep the bus running, but
+	 * mask the CPU interrupt so no stray IRQ accesses MMIO while LPASS
+	 * core clocks are suspended.
+	 */
+	disable_irq(ctrl->irq);
+	ctrl->irq_disabled = true;
+
+	return 0;
+}
+
+static int swrm_resume(struct device *dev)
+{
+	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+
+	if (ctrl->sleep_suspended) {
+		ctrl->sleep_suspended = false;
+		return swrm_runtime_resume(dev);
+	}
+
+	if (ctrl->irq_disabled) {
+		ctrl->irq_disabled = false;
+		enable_irq(ctrl->irq);
+	}
+
+	return 0;
+}
+
 static const struct dev_pm_ops swrm_dev_pm_ops = {
-	SET_RUNTIME_PM_OPS(swrm_runtime_suspend, swrm_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(swrm_suspend, swrm_resume)
+	RUNTIME_PM_OPS(swrm_runtime_suspend, swrm_runtime_resume, NULL)
 };
 
 static const struct of_device_id qcom_swrm_of_match[] = {
@@ -1856,7 +1937,7 @@ static struct platform_driver qcom_swrm_driver = {
 	.driver = {
 		.name	= "qcom-soundwire",
 		.of_match_table = qcom_swrm_of_match,
-		.pm = &swrm_dev_pm_ops,
+		.pm = pm_ptr(&swrm_dev_pm_ops),
 	}
 };
 module_platform_driver(qcom_swrm_driver);

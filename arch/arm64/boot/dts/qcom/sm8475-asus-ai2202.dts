@@ -1,0 +1,972 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) 2026, Martin Farias <dev@farias.me>
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+#include "sm8475.dtsi"
+#include "pmk8350.dtsi"
+#include "pm8350.dtsi"
+#include "pm8350c.dtsi"
+
+/*
+ * The vendor kernel's carveouts (live DT): the ADSP region starts where
+ * sm8450.dtsi puts the video one, and video sits where it puts rmtfs.
+ */
+/delete-node/ &adsp_mem;
+/delete-node/ &rmtfs_mem;
+/delete-node/ &video_mem;
+
+/ {
+	model = "ASUS Zenfone 9";
+	compatible = "asus,ai2202", "qcom,sm8475";
+	chassis-type = "handset";
+
+	aliases {
+		serial1 = &uart20;
+	};
+
+	reserved-memory {
+		/*
+		 * Stock sharedmem-uio allocates 5 MiB dynamically. Limit
+		 * the allocation to the stock System RAM window between
+		 * the video carveout and the second XBL carveout.
+		 */
+		rmtfs {
+			compatible = "qcom,rmtfs-mem";
+			size = <0 0x500000>;
+			alignment = <0 0x100000>;
+			alloc-ranges = <0 0xa0400000 0 0x06a00000>;
+			no-map;
+			qcom,client-id = <1>;
+			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		};
+
+		/*
+		 * ADSP static PD (audiopd) remote heap, as the stock
+		 * adsp_heap_region: the audio PD loads its dynamic modules
+		 * (Fluence voice processing) into it. fastrpc hands the whole
+		 * region to the ADSP on probe via qcom_scm_assign_mem(), so it
+		 * must be no-map rather than reusable CMA.
+		 */
+		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+			compatible = "shared-dma-pool";
+			size = <0 0xc00000>;
+			alignment = <0 0x400000>;
+			alloc-ranges = <0 0 0 0xffffffff>;
+			no-map;
+		};
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * clk_ignore_unused, pd_ignore_unused: the bootloader's framebuffer
+		 * lives on its clocks and domains until the display driver takes over.
+		 */
+		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused bootconfig";
+
+		framebuffer@b8000000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0xb8000000 0 0x2b00000>;
+			memory-region = <&splash_mem>;
+			width = <1080>;
+			height = <2400>;
+			stride = <4320>;
+			format = "x8r8g8b8";
+		};
+
+		/*
+		 * The bootloader passes the vendor_boot ramdisk followed by the
+		 * boot one, which carries the boot userspace. The stock dtbo
+		 * names the SM8475 board revisions in the root model.
+		 */
+		fdt-handoff {
+			stock-compatible = "qcom,cape";
+			stock-model = "Qualcomm Technologies, Inc. ASUS AI2202 8475 PR1",
+				      "Qualcomm Technologies, Inc. ASUS AI2202 8475 PR2",
+				      "Qualcomm Technologies, Inc. ASUS AI2202 8475 PR3";
+			keep-initrd;
+		};
+	};
+
+	/*
+	 * WCD938x audio codec: headphone jack, earpiece/handset and headset
+	 * mics. Stock wcd938x-codec node (live DT): reset TLMM 43, all digital
+	 * supplies on pm8350_s10, mic bias on pm8350c_bob, micbias 2.7/2.8/
+	 * 2.7/2.7 V. The variant (WCD9380/9385) is read from the chip efuse.
+	 * MBHC: stock hphl/gnd switches are normally open (swh = 1); the
+	 * thresholds are the SM8450 HDK ones (not in the stock DT).
+	 */
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9385-codec";
+
+		pinctrl-0 = <&wcd_default>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&vreg_s10b>;
+		vdd-rxtx-supply = <&vreg_s10b>;
+		vdd-io-supply = <&vreg_s10b>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <2700000>;
+		qcom,micbias2-microvolt = <2800000>;
+		qcom,micbias3-microvolt = <2700000>;
+		qcom,micbias4-microvolt = <2700000>;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+
+	fingerprint {
+		compatible = "goodix,gf3626";
+		reset-gpios = <&tlmm 71 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_l3j_3p0>;
+		wakeup-source;
+
+		pinctrl-0 = <&fp_irq_default>, <&fp_reset_default>;
+		pinctrl-names = "default";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_up_default>;
+
+		key-volume-up {
+			label = "volume_up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&pm8350_gpios 6 GPIO_ACTIVE_LOW>;
+			debounce-interval = <15>;
+			linux,can-disable;
+		};
+	};
+
+	pmic-glink {
+		compatible = "asus,ai2202-pmic-glink", "qcom,sm8450-pmic-glink",
+			     "qcom,pmic-glink";
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
+	/* Touch IO supply switch, downstream "focaltech,vddio" (GPIO 105). */
+	ts_vddio: regulator-ts-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 105 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_l2c>;
+	};
+
+	wcn6855-pmu {
+		compatible = "qcom,wcn6855-pmu";
+
+		pinctrl-0 = <&bt_en>, <&wlan_en>, <&xo_clk_default>;
+		pinctrl-names = "default";
+
+		wlan-enable-gpios = <&tlmm 80 GPIO_ACTIVE_HIGH>;
+		bt-enable-gpios = <&tlmm 81 GPIO_ACTIVE_HIGH>;
+		swctrl-gpios = <&tlmm 82 GPIO_ACTIVE_HIGH>;
+		xo-clk-gpios = <&tlmm 204 GPIO_ACTIVE_HIGH>;
+
+		vddio-supply = <&vreg_s10b>;
+		vddaon-supply = <&vreg_s11b>;
+		vddpmu-supply = <&vreg_s12b>;
+		vddpmumx-supply = <&vreg_s2e>;
+		vddpmucx-supply = <&vreg_s11b>;
+		vddrfa0p95-supply = <&vreg_s11b>;
+		vddrfa1p3-supply = <&vreg_s12b>;
+		vddrfa1p9-supply = <&vreg_s1c>;
+		vddpcie1p3-supply = <&vreg_s12b>;
+		vddpcie1p9-supply = <&vreg_s1c>;
+
+		regulators {
+			vreg_pmu_rfa_cmn_0p8: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn_0p8";
+			};
+
+			vreg_pmu_aon_0p8: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p8";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p8: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p8";
+			};
+
+			vreg_pmu_btcmx_0p8: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p8";
+			};
+
+			vreg_pmu_pcie_1p8: ldo5 {
+				regulator-name = "vreg_pmu_pcie_1p8";
+			};
+
+			vreg_pmu_pcie_0p9: ldo6 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_rfa_0p8: ldo7 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo8 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p7: ldo9 {
+				regulator-name = "vreg_pmu_rfa_1p7";
+			};
+		};
+	};
+};
+
+&{/reserved-memory} {
+	adsp_mem: memory@85700000 {
+		reg = <0x0 0x85700000 0x0 0x2800000>;
+		no-map;
+	};
+
+	video_mem: memory@9fd00000 {
+		reg = <0x0 0x9fd00000 0x0 0x700000>;
+		no-map;
+	};
+
+	splash_mem: memory@b8000000 {
+		reg = <0x0 0xb8000000 0x0 0x2b00000>;
+		no-map;
+	};
+
+	/*
+	 * Same place and single-zone layout as the vendor kernel's ramoops
+	 * (0x200000 @ 0x97c600000, ecc 0, one zone): the vendor kernel exposes
+	 * our console zone as its old pmsg record after a warm reset.
+	 */
+	ramoops@97c600000 {
+		compatible = "ramoops";
+		reg = <0x9 0x7c600000 0x0 0x200000>;
+		console-size = <0x200000>;
+		mem-type = <1>;
+		no-map;
+	};
+};
+
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pm8350-rpmh-regulators";
+		qcom,pmic-id = "b";
+
+		vreg_s10b: smps10 {
+			regulator-name = "pm8350_s10";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		/* WCN6855 AON, DIG, PMU CX and RFA 0.95 V */
+		vreg_s11b: smps11 {
+			regulator-name = "pm8350_s11";
+			regulator-min-microvolt = <966000>;
+			regulator-max-microvolt = <1104000>;
+		};
+
+		/* WCN6855 PMU, RFA and PCIe 1.3 V */
+		vreg_s12b: smps12 {
+			regulator-name = "pm8350_s12";
+			regulator-min-microvolt = <1350000>;
+			regulator-max-microvolt = <1400000>;
+		};
+
+		vreg_l2b: ldo2 {
+			regulator-name = "pm8350_l2";
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+		};
+
+		vreg_l5b: ldo5 {
+			regulator-name = "pm8350_l5";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+		};
+
+		vreg_l7b: ldo7 {
+			regulator-name = "pm8350_l7";
+			regulator-min-microvolt = <2504000>;
+			regulator-max-microvolt = <2504000>;
+		};
+
+		vreg_l9b: ldo9 {
+			regulator-name = "pm8350_l9";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm8350c-rpmh-regulators";
+		qcom,pmic-id = "c";
+
+		/* WCN6855 RFA and PCIe 1.9 V */
+		/*
+		 * WCN6855 RFA 1.9 V. The vendor cnss votes 1.9-2.024 V here; at
+		 * the 1.8 V floor the 5 GHz transmit path fails.
+		 */
+		vreg_s1c: smps1 {
+			regulator-name = "pm8350c_s1";
+			regulator-min-microvolt = <1904000>;
+			regulator-max-microvolt = <2024000>;
+		};
+
+		/*
+		 * WCD938x mic bias; range of the stock pm8350c_bob. No initial
+		 * mode: only an enable vote is sent, BOB is on anyway.
+		 */
+		vreg_bob: bob {
+			regulator-name = "pm8350c_bob";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3960000>;
+		};
+
+		/* Touch I2C/IO */
+		vreg_l2c: ldo2 {
+			regulator-name = "pm8350c_l2";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1976000>;
+		};
+
+		/* Touch VDD */
+		vreg_l3c: ldo3 {
+			regulator-name = "pm8350c_l3";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+		};
+
+		vreg_l10c: ldo10 {
+			regulator-name = "pm8350c_l10";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		/* Panel VDDIO */
+		vreg_l12c: ldo12 {
+			regulator-name = "pm8350c_l12";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Panel VCI */
+		vreg_l13c: ldo13 {
+			regulator-name = "pm8350c_l13";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-2 {
+		compatible = "qcom,pmr735a-rpmh-regulators";
+		qcom,pmic-id = "e";
+
+		/* WCN6855 PMU MX */
+		vreg_s2e: smps2 {
+			regulator-name = "pmr735a_s2";
+			/* the vendor cnss votes 1.012-1.04 V ("vdd-wlan-aon") */
+			regulator-min-microvolt = <1012000>;
+			regulator-max-microvolt = <1040000>;
+		};
+
+		/*
+		 * Wi-Fi antenna switch ("wlan-ant-switch" of the vendor cnss
+		 * node). No upstream consumer drives it, so keep it on.
+		 */
+		vreg_l7e: ldo7 {
+			regulator-name = "pmr735a_l7";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-always-on;
+		};
+	};
+
+	regulators-3 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "j";
+
+		/*
+		 * Goodix GF3626 fingerprint sensor VDD.
+		 * pmic5_pldo502ln steps in 16 mV increments (2.992 V / 3.008 V);
+		 * 3.008 V causes a SoC reset, so cap below 3.008 V to keep 2.992 V.
+		 */
+		vreg_l3j_3p0: ldo3 {
+			regulator-name = "pm8010j_l3";
+			regulator-min-microvolt = <2992000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+};
+
+&gpi_dma0 {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8475/asus/ai2202/a730_zap.mbn";
+};
+
+&i2c4 {
+	/* stock geni-i2c default; at 100 kHz the touch reports lag */
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@38 {
+		/* FocalTech FT3658U; same report format as the FT3518 */
+		compatible = "focaltech,ft3518";
+		reg = <0x38>;
+		interrupts-extended = <&tlmm 21 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 20 GPIO_ACTIVE_LOW>;
+		vcc-supply = <&vreg_l3c>;
+		iovcc-supply = <&ts_vddio>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_active>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+	};
+};
+
+&i2c5 {
+	status = "okay";
+
+	repeater: redriver@4f {
+		compatible = "nxp,ptn3222";
+		reg = <0x4f>;
+		#phy-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&repeater_reset_default>;
+		reset-gpios = <&pm8350c_gpios 7 GPIO_ACTIVE_LOW>;
+		vdd1v8-supply = <&vreg_s10b>;
+		vdd3v3-supply = <&vreg_l2b>;
+		/* Downstream qcom,param-override-seq tuning is not applied. */
+	};
+};
+
+&iris {
+	firmware-name = "qcom/sm8475/asus/ai2202/vpu20_4v.mbn";
+	status = "okay";
+};
+
+&pcie0 {
+	max-link-speed = <2>;
+	status = "okay";
+};
+
+&pcie0_phy {
+	vdda-phy-supply = <&vreg_l5b>;
+	vdda-pll-supply = <&vreg_l10c>;
+	status = "okay";
+};
+
+&pcieport0 {
+	wifi@0 {
+		compatible = "pci17cb,1103";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+		vddaon-supply = <&vreg_pmu_aon_0p8>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
+	};
+};
+
+&pm8350_gpios {
+	vol_up_default: vol-up-default-state {
+		pins = "gpio6";
+		function = "normal";
+		input-enable;
+		bias-pull-up;
+		power-source = <1>;
+	};
+};
+
+&pm8350c_flash {
+	status = "okay";
+
+	/*
+	 * Rear camera flash LED. The stock camera flash switch enables HW
+	 * channels 1 and 4 together (led-mask 0x09); stock limits the torch
+	 * to 500 mA per channel.
+	 */
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <4>;
+		led-max-microamp = <200000>;
+		flash-max-microamp = <1000000>;
+		flash-max-timeout-us = <400000>;
+	};
+};
+
+&pm8350c_gpios {
+	repeater_reset_default: repeater-reset-default-state {
+		pins = "gpio7";
+		function = "normal";
+		input-enable;
+		output-enable;
+		bias-disable;
+		power-source = <1>;
+	};
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l10c>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,ams592yp01";
+		reg = <0>;
+
+		reset-gpios = <&tlmm 0 GPIO_ACTIVE_LOW>;
+
+		vddio-supply = <&vreg_l12c>;
+		vci-supply = <&vreg_l13c>;
+
+		pinctrl-0 = <&disp0_reset_n_active>, <&mdp_vsync>;
+		pinctrl-1 = <&disp0_reset_n_suspend>, <&mdp_vsync>;
+		pinctrl-names = "default", "sleep";
+
+		port {
+			panel0_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel0_in>;
+	/*
+	 * Identity lane map, verified with a working command path (the
+	 * rotated map guessed from the stock LANE_SWAP_CTRL read-back was
+	 * chosen while no command reached the panel).
+	 */
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l5b>;
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+&sound {
+	compatible = "qcom,sm8475-sndcard", "qcom,sm8450-sndcard";
+	model = "ASUS-AI2202";
+	/*
+	 * Stock "waipio-mtp-snd-card" routing and the ASUS mixer paths
+	 * (vendor /etc/audio/DAVINCI/mixer_paths_DAVINCI.xml): stereo WSA883x
+	 * speakers (SpkrLeft also serves as the earpiece), 3.5 mm jack on the
+	 * WCD938x HPHL/HPHR, analog mics AMIC1 (main), AMIC2 (headset) and
+	 * AMIC5 (second mic). The TX SWR_INPUT lines are the mainline WCD938x
+	 * ADC to SoundWire port wiring (as on the SM8450 HDK).
+	 */
+	audio-routing = "SpkrLeft IN", "WSA_SPK1 OUT",
+			"SpkrRight IN", "WSA_SPK2 OUT",
+			"IN1_HPHL", "HPHL_OUT",
+			"IN2_HPHR", "HPHR_OUT",
+			"AMIC1", "MIC BIAS1",
+			"AMIC2", "MIC BIAS2",
+			"AMIC3", "MIC BIAS4",
+			"AMIC4", "MIC BIAS4",
+			"AMIC5", "MIC BIAS3",
+			"TX SWR_INPUT0", "ADC1_OUTPUT",
+			"TX SWR_INPUT1", "ADC2_OUTPUT",
+			"TX SWR_INPUT0", "ADC3_OUTPUT",
+			"TX SWR_INPUT1", "ADC4_OUTPUT";
+
+	wcd-playback-dai-link {
+		link-name = "WCD Playback";
+
+		cpu {
+			sound-dai = <&q6apmbedai RX_CODEC_DMA_RX_0>;
+		};
+
+		codec {
+			sound-dai = <&wcd938x 0>, <&swr1 0>, <&rxmacro 0>;
+		};
+
+		platform {
+			sound-dai = <&q6apm>;
+		};
+	};
+
+	wcd-capture-dai-link {
+		link-name = "WCD Capture";
+
+		cpu {
+			sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+		};
+
+		codec {
+			sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
+		};
+
+		platform {
+			sound-dai = <&q6apm>;
+		};
+	};
+
+	wsa-dai-link {
+		link-name = "WSA Playback";
+
+		cpu {
+			sound-dai = <&q6apmbedai WSA_CODEC_DMA_RX_0>;
+		};
+
+		codec {
+			sound-dai = <&left_spkr>, <&right_spkr>, <&swr0 0>, <&wsamacro 0>;
+		};
+
+		platform {
+			sound-dai = <&q6apm>;
+		};
+	};
+
+};
+
+/* WSA SoundWire: the two WSA883x speaker amps (stock wsa883x@02170221/2) */
+&swr0 {
+	/* Both amplifiers drop off the bus when it leaves clock stop mode 0. */
+	qcom,no-clock-stop;
+	status = "okay";
+
+	left_spkr: speaker@0,1 {
+		compatible = "sdw10217020200";
+		reg = <0 1>;
+		pinctrl-0 = <&spkr_1_sd_n_active>;
+		pinctrl-names = "default";
+		powerdown-gpios = <&tlmm 1 GPIO_ACTIVE_LOW>;
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "SpkrLeft";
+		#thermal-sensor-cells = <0>;
+		vdd-supply = <&vreg_s10b>;
+	};
+
+	right_spkr: speaker@0,2 {
+		compatible = "sdw10217020200";
+		reg = <0 2>;
+		pinctrl-0 = <&spkr_2_sd_n_active>;
+		pinctrl-names = "default";
+		powerdown-gpios = <&tlmm 89 GPIO_ACTIVE_LOW>;
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "SpkrRight";
+		#thermal-sensor-cells = <0>;
+		vdd-supply = <&vreg_s10b>;
+	};
+};
+
+/* RX SoundWire: WCD938x RX slave (stock wcd938x-rx-slave, 0x1170224) */
+&swr1 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+/* TX SoundWire: WCD938x TX slave (stock wcd938x-tx-slave, 0x1170223) */
+&swr2 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 1 2 3>;
+	};
+};
+
+/* fsgen clock provider of the RX/TX/WSA macros; no VA DMICs on this phone */
+&vamacro {
+	status = "okay";
+};
+
+/* Second WSA macro: disabled in the stock DT, no amps on it */
+&wsa2macro {
+	status = "disabled";
+};
+
+&tlmm {
+	gpio-reserved-ranges = <36 4>;
+
+	/*
+	 * Stock runs the display with GPIO 186 driven low by the APPS TLMM
+	 * ("display_panel_avdd" regulator, no users).
+	 */
+	gpio186-hog {
+		gpio-hog;
+		gpios = <186 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "panel-gpio186-low";
+	};
+
+	/* Goodix GF3626 fingerprint IRQ (GPIO 40) and reset (GPIO 71) */
+	fp_irq_default: fp-irq-default-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	fp_reset_default: fp-reset-default-state {
+		pins = "gpio71";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-down;
+		output-low;
+	};
+
+	/* Bluetooth UART (stock qupv3_se20 active state): CTS, RTS, TX, RX */
+	bt_uart_default: bt-uart-default-state {
+		cts-pins {
+			pins = "gpio76";
+			function = "qup20";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rts-pins {
+			pins = "gpio77";
+			function = "qup20";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio78";
+			function = "qup20";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio79";
+			function = "qup20";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	bt_en: bt-en-state {
+		pins = "gpio81";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-down;
+	};
+
+	spkr_1_sd_n_active: spkr-1-sd-n-active-state {
+		pins = "gpio1";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+
+	spkr_2_sd_n_active: spkr-2-sd-n-active-state {
+		pins = "gpio89";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+
+	ts_active: ts-active-state {
+		pins = "gpio20", "gpio21";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	disp0_reset_n_active: disp0-reset-n-active-state {
+		pins = "gpio0";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	disp0_reset_n_suspend: disp0-reset-n-suspend-state {
+		pins = "gpio0";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	wcd_default: wcd-reset-n-active-state {
+		pins = "gpio43";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+
+	wlan_en: wlan-en-state {
+		pins = "gpio80";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-down;
+	};
+
+	xo_clk_default: xo-clk-state {
+		pins = "gpio204";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-down;
+	};
+
+	mdp_vsync: mdp-vsync-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
+
+&uart20 {
+	pinctrl-0 = <&bt_uart_default>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	/* WCN6856 Bluetooth, powered through the WCN6855 PMU (bt-enable GPIO 81) */
+	bluetooth {
+		compatible = "qcom,wcn6855-bt";
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+		vddaon-supply = <&vreg_pmu_aon_0p8>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p8>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+
+		max-speed = <3200000>;
+	};
+};
+
+&ufs_mem_hc {
+	reset-gpios = <&tlmm 210 GPIO_ACTIVE_LOW>;
+	vcc-supply = <&vreg_l7b>;
+	vcc-max-microamp = <1100000>;
+	vccq-supply = <&vreg_l9b>;
+	vccq-max-microamp = <1200000>;
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&vreg_l5b>;
+	vdda-pll-supply = <&vreg_l10c>;
+	status = "okay";
+};
+
+&remoteproc_adsp {
+	firmware-name = "qcom/sm8475/asus/ai2202/adsp.mbn";
+	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&adsp_rpc_remote_heap_mem>;
+			qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
+		};
+	};
+};
+
+&ipa {
+	qcom,gsi-loader = "self";
+	memory-region = <&ipa_gsi_mem>;
+	firmware-name = "qcom/sm8475/asus/ai2202/ipa_fws.mdt";
+	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm8475/asus/ai2202/modem.mdt";
+	status = "okay";
+};
+
+&remoteproc_slpi {
+	firmware-name = "qcom/sm8475/asus/ai2202/slpi.mbn";
+	status = "okay";
+};
+
+&usb_1 {
+	/delete-property/ usb-role-switch;
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	/*
+	 * The QMP USB3/DP PHY is not enabled: without its PIPE clock the
+	 * DWC3 core soft reset times out (seen on M1-0005), so clock the
+	 * PIPE interface from the UTMI clock of the eUSB2 PHY instead.
+	 */
+	qcom,select-utmi-as-pipe-clk;
+	status = "okay";
+};
+
+&usb_1_hsphy {
+	phys = <&repeater>;
+	vdd-supply = <&vreg_l5b>;
+	vdda12-supply = <&vreg_l10c>;
+	status = "okay";
+};

@@ -2186,34 +2186,120 @@ struct iris_vpu_buf_type_handle {
 	u32 (*handle)(struct iris_inst *inst);
 };
 
-static u32 iris_vpu_enc_dpb_size(struct iris_inst *inst)
+/* Iris2 encoder: reconstructed frames kept for the reference structure, plus one */
+static u32 iris_vpu2_enc_recon_count(struct iris_inst *inst)
 {
-	struct v4l2_pix_format_mplane *fmt = &inst->fmt_src->fmt.pix_mp;
-	u32 width = fmt->width;
-	u32 height = fmt->height;
-	u32 ref_buf_height, ref_luma_stride, luma_size, chroma_size;
-	u32 u_buffer_width, u_buffer_height, u_chroma_buffer_height;
-	u32 ref_buf_size, metadata_stride, metadata_buf_height, meta_size_y, meta_size_c;
+	u32 layers = inst->hfi_layer_count;
+	u32 refs = inst->fw_caps[B_FRAME].value ? 2 : 1;
 
-	if (fmt->pixelformat == V4L2_PIX_FMT_P010) {
-		ref_buf_height = ALIGN(height, 32);
-		ref_luma_stride = ALIGN(((width + 191) / 192) * 192, 128);
-		luma_size = ALIGN(ref_buf_height * ref_luma_stride, 4096);
-		chroma_size = ALIGN(ref_luma_stride * ALIGN((height + 1) >> 1, 32), 4096);
-		ref_buf_size = luma_size + chroma_size;
-	} else {
-		u_buffer_width = ALIGN(width, 128);
-		u_buffer_height = ALIGN(height, 32);
-		u_chroma_buffer_height = ALIGN(height >> 1, 32);
-		ref_buf_size = (u_buffer_height + u_chroma_buffer_height) * u_buffer_width;
+	if (inst->hfi_layer_type != HFI_HIER_B && layers > 1) {
+		if (inst->hfi_layer_type == HFI_HIER_P_HYBRID_LTR ||
+		    inst->codec == V4L2_PIX_FMT_HEVC)
+			refs = (layers + 1) >> 1;
+		else if (layers < 4)
+			refs = layers - 1;
+		else
+			refs = layers;
+	}
+	refs += inst->fw_caps[LTR_COUNT].value;
+	if (inst->hfi_layer_type == HFI_HIER_B && layers > 1) {
+		if (inst->codec == V4L2_PIX_FMT_HEVC)
+			refs = layers;
+		else
+			refs = (1U << (layers - 2)) + 1;
 	}
 
-	metadata_stride = ALIGN((width + 31) / 32, 64);
-	metadata_buf_height = ALIGN((height + 7) / 8, 16);
-	meta_size_y = ALIGN(metadata_stride * metadata_buf_height, 4096);
-	meta_size_c = ALIGN(metadata_stride * metadata_buf_height, 4096);
+	return refs + 1;
+}
 
-	return ref_buf_size + meta_size_y + meta_size_c;
+/* Iris2 encoder bin buffer: bitstream and SAO data for each VPP pipe */
+static u32 iris_vpu2_enc_bin_size(struct iris_inst *inst)
+{
+	u32 width = iris_vpu_enc_get_bitstream_width(inst);
+	u32 height = iris_vpu_enc_get_bitstream_height(inst);
+	u32 pipes = inst->core->iris_platform_data->num_vpp_pipe;
+	u32 lcu = inst->codec == V4L2_PIX_FMT_HEVC ? 32 : 16;
+	u32 aw = ALIGN(width, lcu), ah = ALIGN(height, lcu);
+	u32 rc = inst->hfi_rc_type, bitstream, bitbin, single, sao, count;
+
+	bitstream = aw * ah * 3;
+	if (inst->fw_caps[STAGE].value == STAGE_2) {
+		if (rc == HFI_RC_CQ || rc == HFI_RC_OFF) {
+			bitstream >>= 1;
+		} else {
+			if (rc == HFI_RC_LOSSLESS)
+				bitstream = bitstream * 3 >> 2;
+			else if (aw * ah > 4096 * 2176)
+				bitstream >>= 3;
+			else if (aw * ah > 480 * 320)
+				bitstream >>= 2;
+			if (lcu == 32)
+				bitstream = bitstream * 5 >> 2;
+		}
+		bitstream = ALIGN(bitstream, 256);
+		bitbin = ALIGN(bitstream * 17 / 10, 256);
+		count = 3;
+	} else {
+		if (lcu == 32 && pipes == 1)
+			return 0;
+		bitbin = ALIGN(bitstream, 256);
+		count = 1;
+	}
+
+	if (aw * ah > 3840 * 2160)
+		single = bitbin / pipes;
+	else if (pipes > 2)
+		single = bitbin / 2;
+	else
+		single = bitbin;
+	if (rc == HFI_RC_LOSSLESS)
+		single <<= 1;
+	sao = 64 * (((width + 32) * (height + 32)) >> 10) + 384;
+	single = ALIGN(sao + ALIGN(single, 256), 256);
+
+	return ALIGN(single * pipes, 256) * count + 512;
+}
+
+u32 iris_vpu2_sm8450_buf_size(struct iris_inst *inst, enum iris_buffer_type type)
+{
+	u32 width, height, lcu, codec;
+	bool ten_bit;
+
+	if (inst->domain != ENCODER)
+		return iris_vpu_buf_size(inst, type);
+
+	width = iris_vpu_enc_get_bitstream_width(inst);
+	height = iris_vpu_enc_get_bitstream_height(inst);
+	lcu = inst->codec == V4L2_PIX_FMT_HEVC ? 32 : 16;
+	codec = inst->codec == V4L2_PIX_FMT_HEVC ? HFI_CODEC_ENCODE_HEVC :
+		HFI_CODEC_ENCODE_AVC;
+	ten_bit = inst->fmt_src->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_P010 ||
+		inst->fmt_src->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_QC10C;
+
+	switch (type) {
+	case BUF_BIN:
+		return iris_vpu2_enc_bin_size(inst);
+	case BUF_COMV:
+		return hfi_buffer_comv_enc(width, height, lcu,
+					   iris_vpu2_enc_recon_count(inst), codec);
+	case BUF_NON_COMV:
+		return hfi_buffer_non_comv_enc(width, height,
+				inst->core->iris_platform_data->num_vpp_pipe, lcu, codec);
+	case BUF_LINE:
+		return hfi_buffer_line_enc(width, height,
+				inst->codec == V4L2_PIX_FMT_HEVC && ten_bit,
+				inst->core->iris_platform_data->num_vpp_pipe, lcu, codec);
+	case BUF_SCRATCH_2:
+		/* One buffer per reconstructed frame, see iris_vpu_buf_count() */
+		return hfi_buffer_dpb_enc(width, height,
+					  inst->codec == V4L2_PIX_FMT_HEVC && ten_bit);
+	case BUF_VPSS:
+		return hfi_buffer_vpss_enc(inst->fmt_dst->fmt.pix_mp.width,
+					   inst->fmt_dst->fmt.pix_mp.height,
+					   is_scaling_enabled(inst), 0, ten_bit);
+	default:
+		return iris_vpu_buf_size(inst, type);
+	}
 }
 
 u32 iris_vpu_buf_size(struct iris_inst *inst, enum iris_buffer_type buffer_type)
@@ -2241,7 +2327,6 @@ u32 iris_vpu_buf_size(struct iris_inst *inst, enum iris_buffer_type buffer_type)
 		{BUF_VPSS,        iris_vpu_enc_vpss_size            },
 		{BUF_SCRATCH_1,   iris_vpu_enc_scratch1_size        },
 		{BUF_SCRATCH_2,   iris_vpu_enc_scratch2_size        },
-		{BUF_DPB,         iris_vpu_enc_dpb_size             },
 	};
 
 	if (inst->domain == DECODER) {
@@ -2353,9 +2438,6 @@ static u32 internal_buffer_count(struct iris_inst *inst,
 
 static inline int iris_vpu_dpb_count(struct iris_inst *inst)
 {
-	if (inst->domain == ENCODER)
-		return 2;	/* stock VPU2: 2 recon buffers */
-
 	if (inst->codec == V4L2_PIX_FMT_AV1)
 		return 11;
 
@@ -2389,6 +2471,10 @@ int iris_vpu_buf_count(struct iris_inst *inst, enum iris_buffer_type buffer_type
 		return internal_buffer_count(inst, buffer_type);
 	case BUF_SCRATCH_1:
 	case BUF_SCRATCH_2:
+		if (buffer_type == BUF_SCRATCH_2 && inst->domain == ENCODER &&
+		    inst->core->iris_firmware_data->iris2_enc_recon_buffers)
+			return iris_vpu2_enc_recon_count(inst);
+		return 1;
 	case BUF_VPSS:
 	case BUF_ARP:
 	case BUF_PARTIAL:

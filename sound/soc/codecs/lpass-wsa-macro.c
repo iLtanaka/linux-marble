@@ -2890,6 +2890,7 @@ static int wsa_macro_runtime_resume(struct device *dev)
 
 static const struct dev_pm_ops wsa_macro_pm_ops = {
 	RUNTIME_PM_OPS(wsa_macro_runtime_suspend, wsa_macro_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 };
 
 static const struct of_device_id wsa_macro_dt_match[] = {

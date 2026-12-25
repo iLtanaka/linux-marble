@@ -1,0 +1,5 @@
+# Google Pixel 7 Pro
+name='Google Pixel 7 Pro'
+vendor=exynos
+soc=gs201
+boot=android-gki

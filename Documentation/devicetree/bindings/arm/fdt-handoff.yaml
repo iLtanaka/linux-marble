@@ -29,9 +29,15 @@ description: |
   - optionally, using the initramfs that the bootloader loaded;
   - carrying over the board addresses that the child nodes describe.
 
-  The boot arguments are those of the built-in tree's own /chosen, and the
-  kernel adds an empty /chosen/linux,fdt-handoff property to it. Any other
-  bootloader tree boots as usual.
+  The boot arguments are those of the built-in tree's own /chosen, with the
+  bootloader's words that keep-bootargs names appended, and the kernel adds
+  an empty /chosen/linux,fdt-handoff property to it.
+
+  A bootloader that boots the built-in tree itself, taken from the boot
+  image, has already written its memory map and /chosen into it. The kernel
+  then only carries over the board addresses that the tree's own child nodes
+  describe, when its root compatible and model are the built-in tree's. Any
+  other bootloader tree boots as usual.
 
 properties:
   $nodename:
@@ -66,6 +72,15 @@ properties:
       drivers that need what only the bootloader knows. "node" takes a child
       node with its properties, "node/property" one property of it. What the
       bootloader does not have is left out.
+
+  keep-bootargs:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description:
+      Words of the bootloader's /chosen/bootargs to append to the built-in
+      tree's boot arguments, each named by how it starts, for example
+      "androidboot.slot_suffix=" for the slot an A/B bootloader booted.
+      The whole word is kept, up to the next space or newline; a word the
+      bootloader did not pass is left out.
 
 patternProperties:
   "-address$":
@@ -127,6 +142,7 @@ examples:
             stock-compatible = "qcom,kera";
             stock-model = "roadstr";
             keep-initrd;
+            keep-bootargs = "androidboot.slot_suffix=";
 
             wifi-address {
                 stock-path = "/chosen";

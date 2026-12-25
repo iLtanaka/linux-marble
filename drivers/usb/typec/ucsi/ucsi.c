@@ -10,6 +10,7 @@
 #include <linux/property.h>
 #include <linux/device.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
 #include <linux/usb/typec_dp.h>
@@ -1577,7 +1578,7 @@ void ucsi_connector_change(struct ucsi *ucsi, u8 num)
 	con = &ucsi->connector[num - 1];
 
 	if (!test_and_set_bit(EVENT_PENDING, &ucsi->flags))
-		schedule_work(&con->work);
+		queue_work(system_freezable_wq, &con->work);
 }
 EXPORT_SYMBOL_GPL(ucsi_connector_change);
 
@@ -1807,6 +1808,10 @@ static struct fwnode_handle *ucsi_find_fwnode(struct ucsi_connector *con)
 	u32 port;
 
 	device_for_each_child_node(con->ucsi->dev, fwnode) {
+		/* A device tree node may have other children than its connectors */
+		if (is_of_node(fwnode) && !fwnode_name_eq(fwnode, "connector"))
+			continue;
+
 		ret = fwnode_property_read_u32(fwnode, "reg", &port);
 		if (ret < 0) {
 			if (i == con->num)
@@ -1827,15 +1832,11 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	enum typec_accessory *accessory = cap->accessory;
 	enum usb_role u_role = USB_ROLE_NONE;
 	u64 command;
-	char *name;
 	int ret;
 
-	name = kasprintf(GFP_KERNEL, "%s-con%d", dev_name(ucsi->dev), con->num);
-	if (!name)
-		return -ENOMEM;
-
-	con->wq = create_singlethread_workqueue(name);
-	kfree(name);
+	con->wq = alloc_ordered_workqueue("%s-con%d",
+					  WQ_FREEZABLE | WQ_MEM_RECLAIM,
+					  dev_name(ucsi->dev), con->num);
 	if (!con->wq)
 		return -ENOMEM;
 

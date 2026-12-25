@@ -20,6 +20,7 @@
 #include <linux/usb/of.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
+#include <linux/spinlock.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
 #include "core.h"
@@ -86,6 +87,9 @@ struct dwc3_qcom {
 	struct notifier_block	host_nb;
 
 	enum usb_dr_mode	mode;
+	bool			select_utmi_clk;
+	spinlock_t		vbus_lock;	/* for the two below */
+	bool			vbus_override;
 	bool			is_suspended;
 	bool			pm_suspended;
 	struct icc_path		*icc_path_ddr;
@@ -116,9 +120,9 @@ static inline void dwc3_qcom_clrbits(void __iomem *base, u32 offset, u32 val)
 	readl(base + offset);
 }
 
-static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
+static void dwc3_qcom_write_vbus_override(struct dwc3_qcom *qcom)
 {
-	if (enable) {
+	if (qcom->vbus_override) {
 		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL,
 				  LANE0_PWR_PRESENT);
 		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
@@ -129,6 +133,20 @@ static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
 		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
 				  UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL);
 	}
+}
+
+/*
+ * The cable may be reported while the controller has no clocks: early on
+ * resume, if it was connected during sleep. Accessing the registers then
+ * hangs the system, so leave them to dwc3_qcom_resume().
+ */
+static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
+{
+	guard(spinlock_irqsave)(&qcom->vbus_lock);
+
+	qcom->vbus_override = enable;
+	if (!qcom->is_suspended)
+		dwc3_qcom_write_vbus_override(qcom);
 }
 
 static int dwc3_qcom_vbus_notifier(struct notifier_block *nb,
@@ -193,6 +211,16 @@ static int dwc3_qcom_register_extcon(struct dwc3_qcom *qcom)
 	if (ret < 0) {
 		dev_err(dev, "Host notifier register failed\n");
 		return ret;
+	}
+
+	/*
+	 * Without a host mode to choose, there is no need to default to device
+	 * mode: pulling up D+ disturbs the charger detection.
+	 */
+	if (qcom->mode == USB_DR_MODE_PERIPHERAL) {
+		dwc3_qcom_vbus_override_enable(qcom,
+				extcon_get_state(qcom->edev, EXTCON_USB) > 0);
+		return 0;
 	}
 
 	/* Update initial VBUS override based on extcon state */
@@ -437,6 +465,9 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 			dev_err(qcom->dev, "port-%d HS-PHY not in L2\n", i + 1);
 	}
 
+	scoped_guard(spinlock_irqsave, &qcom->vbus_lock)
+		qcom->is_suspended = true;
+
 	for (i = qcom->num_clocks - 1; i >= 0; i--)
 		clk_disable_unprepare(qcom->clks[i]);
 
@@ -454,10 +485,10 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 		dwc3_qcom_enable_interrupts(qcom);
 	}
 
-	qcom->is_suspended = true;
-
 	return 0;
 }
+
+static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
 
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 {
@@ -483,14 +514,24 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 	if (ret)
 		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
 
+	/*
+	 * The QSCRATCH settings are lost if the GDSC was powered off during
+	 * system suspend: without the PIPE clock selection the core can't
+	 * run any endpoint command.
+	 */
+	if (qcom->select_utmi_clk)
+		dwc3_qcom_select_utmi_clk(qcom);
+	scoped_guard(spinlock_irqsave, &qcom->vbus_lock) {
+		dwc3_qcom_write_vbus_override(qcom);
+		qcom->is_suspended = false;
+	}
+
 	/* Clear existing events from PHY related to L2 in/out */
 	for (i = 0; i < qcom->num_ports; i++) {
 		dwc3_qcom_setbits(qcom->qscratch_base,
 				  pwr_evnt_irq_stat_reg[i],
 				  PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK);
 	}
-
-	qcom->is_suspended = false;
 
 	return 0;
 }
@@ -745,6 +786,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, qcom);
 	qcom->dev = &pdev->dev;
+	spin_lock_init(&qcom->vbus_lock);
 
 	qcom->resets = devm_reset_control_array_get_optional_exclusive(dev);
 	if (IS_ERR(qcom->resets)) {
@@ -790,8 +832,10 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	 */
 	ignore_pipe_clk = device_property_read_bool(dev,
 				"qcom,select-utmi-as-pipe-clk");
-	if (ignore_pipe_clk)
+	if (ignore_pipe_clk) {
+		qcom->select_utmi_clk = true;
 		dwc3_qcom_select_utmi_clk(qcom);
+	}
 
 	ret = dwc3_qcom_of_register_core(pdev);
 	if (ret) {
@@ -889,6 +933,19 @@ static int __maybe_unused dwc3_qcom_pm_resume(struct device *dev)
 		return ret;
 
 	qcom->pm_suspended = false;
+
+	/*
+	 * Suspended at runtime before the system slept, the glue is powered
+	 * again but its runtime PM status still says suspended, and the dwc3
+	 * core below fails its resume with -EBUSY when it marks itself
+	 * active. Record the state the hardware is in.
+	 */
+	if (pm_runtime_suspended(dev)) {
+		pm_runtime_disable(dev);
+		pm_runtime_set_active(dev);
+		pm_runtime_enable(dev);
+		pm_runtime_mark_last_busy(dev);
+	}
 
 	return 0;
 }

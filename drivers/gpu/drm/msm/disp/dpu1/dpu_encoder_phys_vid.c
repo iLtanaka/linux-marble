@@ -6,6 +6,7 @@
 #include <linux/delay.h>
 
 #include "dpu_encoder_phys.h"
+#include "dpu_hw_dsc.h"
 #include "dpu_hw_interrupts.h"
 #include "dpu_hw_merge3d.h"
 #include "dpu_core_irq.h"
@@ -346,6 +347,38 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
 	phys_enc->hw_intf->ops.setup_timing_gen(phys_enc->hw_intf,
 			&timing_params, fmt);
+
+	/*
+	 * When taking over a bootloader stream that used more DSC blocks than
+	 * our mode (e.g. 4-DSC boot splash -> 2-DSC Linux mode), setup_intf_cfg
+	 * drops the extra DSCs from CTL_DSC_ACTIVE. Disable and unbind those
+	 * dropped DSC blocks from their pingpongs and flush them on this CTL so
+	 * they do not keep hijacking pingpongs later assigned to another CRTC.
+	 */
+	if (intf_cfg.boot_stream && phys_enc->hw_ctl->ops.get_active_dsc) {
+		struct dpu_hw_ctl *ctl = phys_enc->hw_ctl;
+		u32 dropped_dsc = ctl->ops.get_active_dsc(ctl) & ~intf_cfg.dsc;
+		struct dpu_rm *rm = &phys_enc->dpu_kms->rm;
+		unsigned int i;
+
+		for (i = 0; i < ARRAY_SIZE(rm->dsc_blks); i++) {
+			struct dpu_hw_dsc *hw_dsc;
+
+			if (!(dropped_dsc & BIT(i)) || !rm->dsc_blks[i])
+				continue;
+
+			hw_dsc = to_dpu_hw_dsc(rm->dsc_blks[i]);
+			if (hw_dsc->ops.dsc_disable)
+				hw_dsc->ops.dsc_disable(hw_dsc);
+			if (hw_dsc->ops.dsc_bind_pingpong_blk)
+				hw_dsc->ops.dsc_bind_pingpong_blk(hw_dsc,
+								  PINGPONG_NONE);
+			if (ctl->ops.update_pending_flush_dsc)
+				ctl->ops.update_pending_flush_dsc(ctl,
+								  hw_dsc->idx);
+		}
+	}
+
 	phys_enc->hw_ctl->ops.setup_intf_cfg(phys_enc->hw_ctl, &intf_cfg);
 
 	/* setup which pp blk will connect to this intf */

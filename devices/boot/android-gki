@@ -2,14 +2,18 @@
 # SPDX-License-Identifier: GPL-2.0
 """Writes a boot or init_boot image for the GKI boot chain: Android 13 and
 later, and with --ramdisk devices launched with Android 12, which have no
-init_boot partition.
+init_boot partition. Devices launched with Android 12 and a version 3 boot
+image keep their ramdisks in vendor_boot, and take only the kernel.
 
-The device's own stock image of the partition is the template: its version 4
-header, partition size, AVB salt and properties are kept, and only the
-payload changes, the kernel for boot or the ramdisk for init_boot. The
-image gets an unsigned AVB hash footer, as the stock GKI images have. A
-template that the vendor signed (Nubia signs boot with its own key) loses
-that signature, which an unlocked bootloader accepts.
+The template is an image of the partition that the device's bootloader
+already booted: its stock image, or one this tool wrote earlier and the
+device booted. Its version 3 or 4 header, partition size, AVB salt and
+properties are kept, and only the payload changes, the kernel for boot or
+the ramdisk for init_boot. The image gets an unsigned AVB hash footer, as
+the stock GKI images have. A template that the vendor signed (Nubia signs
+boot with its own key) loses that signature, which an unlocked bootloader
+accepts. A version 4 template with a GKI boot signature (ASUS ships one)
+loses it too: the bootloader never checks it.
 Needs avbtool and unpack_bootimg, and lz4 for --lz4.
 
 Usage: devices/boot/android-gki boot|init_boot TEMPLATE PAYLOAD OUTPUT [EVIDENCE]
@@ -40,8 +44,8 @@ import sys
 import tempfile
 
 PAGE = 4096
-# Version 4 header offsets: the kernel and ramdisk sizes, the header
-# version and the boot signature size.
+# Version 3 and 4 header offsets: the kernel and ramdisk sizes, the header
+# version and, in version 4 only, the boot signature size.
 KERNEL_SIZE, RAMDISK_SIZE, HEADER_VERSION, SIGNATURE_SIZE = 8, 12, 40, 1580
 LEGACY_LZ4 = b'\x02\x21\x4c\x18'
 
@@ -87,8 +91,12 @@ def main():
 
     header = bytearray(stock[:PAGE])
     assert header[:8] == b'ANDROID!', 'template is not an Android boot image'
-    assert struct.unpack_from('<I', header, HEADER_VERSION)[0] == 4, 'template header is not version 4'
-    assert struct.unpack_from('<I', header, SIGNATURE_SIZE)[0] == 0, 'template has a boot signature'
+    version = struct.unpack_from('<I', header, HEADER_VERSION)[0]
+    assert version in (3, 4), 'template header is not version 3 or 4'
+    assert partition == 'boot' or version == 4, 'init_boot needs a version 4 header'
+    if version == 4:
+        # The signature followed the template's ramdisk and is not copied.
+        struct.pack_into('<I', header, SIGNATURE_SIZE, 0)
     if ramdisk is None:
         assert struct.unpack_from('<I', header, other)[0] == 0, f'template {partition} carries another payload'
     else:

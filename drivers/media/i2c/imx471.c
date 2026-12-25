@@ -57,7 +57,7 @@
 #define IMX471_REG_ORIENTATION			CCI_REG8(0x0101)
 
 /* Test Pattern Control */
-#define IMX471_REG_TEST_PATTERN			CCI_REG8(0x0600)
+#define IMX471_REG_TEST_PATTERN			CCI_REG16(0x0600)
 
 /* default link frequency and external clock */
 #define IMX471_LINK_FREQ_DEFAULT		200000000LL
@@ -137,6 +137,7 @@ struct imx471_mode {
 
 	u32 link_freq_index;
 	u64 pixel_rate;
+	struct v4l2_rect crop;
 
 	const struct cci_reg_sequence *default_mode_regs;
 	unsigned int default_mode_regs_length;
@@ -335,11 +336,18 @@ static const struct imx471_mode imx471_modes[] = {
 	{
 		.width = 1928,
 		.height = 1088,
-		.fll_def = 1308,
+		.fll_def = 2616,
 		.fll_min = 1308,
 		.llp = 2328,
 		.link_freq_index = 0,
 		.pixel_rate = 160000000ULL,
+		/* 2x2 binned window at (8, 408), then a digital crop at (208, 108) */
+		.crop = {
+			.left = 424,
+			.top = 624,
+			.width = 3856,
+			.height = 2176,
+		},
 		.default_mode_regs = mode_1928x1088_regs,
 		.default_mode_regs_length = ARRAY_SIZE(mode_1928x1088_regs),
 	},
@@ -354,6 +362,12 @@ static const struct imx471_mode imx471_modes_24m[] = {
 		.llp = 2560,
 		.link_freq_index = 1,
 		.pixel_rate = 288000000ULL,
+		.crop = {
+			.left = IMX471_PIXEL_ARRAY_LEFT,
+			.top = IMX471_PIXEL_ARRAY_TOP,
+			.width = IMX471_PIXEL_ARRAY_WIDTH,
+			.height = IMX471_PIXEL_ARRAY_HEIGHT,
+		},
 		.default_mode_regs = mode_2304x1728_24m_regs,
 		.default_mode_regs_length = ARRAY_SIZE(mode_2304x1728_24m_regs),
 	},
@@ -503,6 +517,7 @@ static int imx471_set_pad_format(struct v4l2_subdev *sd,
 	imx471_update_pad_format(sensor, mode, fmt);
 
 	*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
+	*v4l2_subdev_state_get_crop(sd_state, fmt->pad) = mode->crop;
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
 		return 0;
@@ -534,7 +549,7 @@ static int imx471_get_selection(struct v4l2_subdev *sd,
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
 		sel->r = *v4l2_subdev_state_get_crop(sd_state, sel->pad);
-		break;
+		return 0;
 
 	case V4L2_SEL_TGT_NATIVE_SIZE:
 		sel->r.top = 0;

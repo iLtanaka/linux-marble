@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
+/*
+ * Motorola Moto G42 (hawao): the device tree for its bootloader
+ *
+ * The bootloader boots only a device tree from vendor_boot that is
+ * compatible with "qcom,khaje", as the stock ones are ("qcom,khaje-hawao",
+ * "qcom,khaje-moto", "qcom,khaje"), with the stock qcom,msm-id and
+ * qcom,board-id, and applies an overlay from dtbo to it, which needs
+ * __symbols__ (built with -@) and a soc label. It then fills in /memory and
+ * /chosen. The kernel does not boot this tree: sm6225-motorola-hawao.dtb,
+ * built into the image, takes over from it (its /chosen/fdt-handoff). This
+ * one is the SoC alone, with the phone's memory layout, which the built-in
+ * tree shares.
+ */
+
+/dts-v1/;
+
+#include "sm6225.dtsi"
+#include "sm6225-motorola-hawao-memory.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. Khaje SoC";
+	compatible = "motorola,hawao", "qcom,khaje";
+	qcom,msm-id = <518 0x10000>, <586 0x10000>;
+	qcom,board-id = <0 0>;
+};
+
+&sleep_clk {
+	clock-frequency = <32764>;
+};
+
+&xo_board {
+	clock-frequency = <19200000>;
+};

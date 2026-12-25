@@ -689,6 +689,16 @@ static const struct adreno_info a6xx_gpus[] = {
 		.gmem = (SZ_128K + SZ_4K),
 		.quirks = ADRENO_QUIRK_4GB_VA,
 		.inactive_period = DRM_MSM_INACTIVE_PERIOD,
+		/*
+		 * The downstream qcom,pm-qos-active-latency of bengal and
+		 * khaje: the CPUs' cluster power collapse wakes in 1.6-2.1 ms.
+		 */
+		.cpu_latency_us = 422,
+		/*
+		 * The downstream driver samples every 10 ms. At 50 ms the
+		 * clock stays low for the first frames of an animation.
+		 */
+		.devfreq_polling_ms = 10,
 		.funcs = &a6xx_gmuwrapper_funcs,
 		.zapfw = "a610_zap.mdt",
 		.a6xx = &(const struct a6xx_info) {
@@ -701,14 +711,15 @@ static const struct adreno_info a6xx_gpus[] = {
 		/*
 		 * There are (at least) three SoCs implementing A610: SM6125
 		 * (trinket), SM6115 (bengal) and SM6225 (khaje). Trinket does
-		 * not have speedbinning, as only a single SKU exists and we
-		 * don't support khaje upstream yet.  Hence, this matching
-		 * table is only valid for bengal.
+		 * not have speedbinning, as only a single SKU exists. Fuses
+		 * 235 and 216 are khaje's, the others bengal's.
 		 */
 		.speedbins = ADRENO_SPEEDBINS(
 			{ 0,   0 },
 			{ 206, 1 },
+			{ 235, 1 },
 			{ 200, 2 },
+			{ 216, 2 },
 			{ 157, 3 },
 			{ 127, 4 },
 		),
@@ -1398,6 +1409,8 @@ static const uint32_t a7xx_pwrup_reglist_regs[] = {
 	REG_A6XX_UCHE_CACHE_WAYS,
 	REG_A6XX_UCHE_MODE_CNTL,
 	REG_A6XX_RB_NC_MODE_CNTL,
+	REG_A6XX_TPL1_NC_MODE_CNTL,
+	REG_A6XX_SP_NC_MODE_CNTL,
 	REG_A6XX_RB_CMP_DBG_ECO_CNTL,
 	REG_A6XX_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE_ENABLE,
 	REG_A6XX_UCHE_GBIF_GX_CONFIG,

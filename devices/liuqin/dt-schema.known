@@ -1,0 +1,4 @@
+# Generic dtschema chosen.yaml rejects Perpetua's required child even on
+# the unchanged OnePlus 12R. The child has its own arm/fdt-handoff.yaml.
+# Recheck when the upstream chosen schema accepts the child.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'

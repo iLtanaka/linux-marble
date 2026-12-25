@@ -14,6 +14,7 @@
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_flip_work.h>
 #include <drm/drm_framebuffer.h>
@@ -41,8 +42,13 @@
 /* timeout in ms waiting for frame done */
 #define DPU_CRTC_FRAME_DONE_TIMEOUT_MS	60
 
+/*
+ * A PCC coefficient is an 18-bit two's complement S3.15. The CTM's entries
+ * are sign-magnitude S31.32: dropping the sign turned every negative
+ * coefficient positive, so a matrix that adds saturation came out wrong.
+ */
 #define	CONVERT_S3_15(val) \
-	(((((u64)val) & ~BIT_ULL(63)) >> 17) & GENMASK_ULL(17, 0))
+	(drm_color_ctm_s31_32_to_qm_n(val, 3, 15) & GENMASK_ULL(17, 0))
 
 static struct dpu_kms *_dpu_crtc_get_kms(struct drm_crtc *crtc)
 {
@@ -758,9 +764,10 @@ void dpu_crtc_complete_commit(struct drm_crtc *crtc)
 	trace_dpu_crtc_complete_commit(DRMID(crtc));
 
 	/* The frame with a refresh switch's timing is out. */
-	if (crtc->state && to_dpu_crtc_state(crtc->state)->refresh_changed)
+	if (crtc->state && to_dpu_crtc_state(crtc->state)->refresh_changed) {
 		drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
 			dpu_encoder_refresh_done(encoder);
+	}
 
 	dpu_core_perf_crtc_update(crtc, 0);
 	_dpu_crtc_complete_flip(crtc);
@@ -810,16 +817,21 @@ static void _dpu_crtc_get_pcc_coeff(struct drm_crtc_state *state,
 	if (!ctm)
 		return;
 
+	/*
+	 * Each PCC plane makes one output channel from the inputs (its
+	 * second-order terms multiply inputs), and the CTM is row-major:
+	 * row i makes output i.
+	 */
 	cfg->r.r = CONVERT_S3_15(ctm->matrix[0]);
-	cfg->g.r = CONVERT_S3_15(ctm->matrix[1]);
-	cfg->b.r = CONVERT_S3_15(ctm->matrix[2]);
+	cfg->r.g = CONVERT_S3_15(ctm->matrix[1]);
+	cfg->r.b = CONVERT_S3_15(ctm->matrix[2]);
 
-	cfg->r.g = CONVERT_S3_15(ctm->matrix[3]);
+	cfg->g.r = CONVERT_S3_15(ctm->matrix[3]);
 	cfg->g.g = CONVERT_S3_15(ctm->matrix[4]);
-	cfg->b.g = CONVERT_S3_15(ctm->matrix[5]);
+	cfg->g.b = CONVERT_S3_15(ctm->matrix[5]);
 
-	cfg->r.b = CONVERT_S3_15(ctm->matrix[6]);
-	cfg->g.b = CONVERT_S3_15(ctm->matrix[7]);
+	cfg->b.r = CONVERT_S3_15(ctm->matrix[6]);
+	cfg->b.g = CONVERT_S3_15(ctm->matrix[7]);
 	cfg->b.b = CONVERT_S3_15(ctm->matrix[8]);
 }
 
@@ -1477,10 +1489,20 @@ u32 dpu_crtc_max_mixers(struct dpu_kms *dpu_kms, u32 num_rt_intf, bool dsc)
 	return max(num_lm, 1);
 }
 
+/*
+ * Whether the CRTC's mixers have their DSPPs, so a CTM or gamma LUT can go on
+ * and off without new resources.
+ */
+static bool dpu_crtc_has_dspps(const struct dpu_crtc_state *cstate)
+{
+	return cstate->num_mixers && cstate->mixers[0].hw_dspp;
+}
+
 static struct msm_display_topology dpu_crtc_get_topology(
 		struct drm_crtc *crtc,
 		struct dpu_kms *dpu_kms,
-		struct drm_crtc_state *crtc_state)
+		struct drm_crtc_state *crtc_state,
+		bool dspps)
 {
 	struct drm_display_mode *mode = &crtc_state->adjusted_mode;
 	struct msm_display_topology topology = {0};
@@ -1512,7 +1534,7 @@ static struct msm_display_topology dpu_crtc_get_topology(
 	 * to support legacy devices that use this topology. Use 1:1:1 topology
 	 * if there is only one DSC engine in SoC.
 	 *
-	 * Add dspps to the reservation requirements if ctm or gamma_lut are requested
+	 * Add dspps to the reservation requirements if @dspps
 	 */
 
 	num_rt_intf = topology.num_intf;
@@ -1540,11 +1562,12 @@ static struct msm_display_topology dpu_crtc_get_topology(
 
 	if (topology.num_dsc) {
 		if (num_rt_intf == 1)
-			topology.num_lm = min(2, dpu_kms->catalog->dsc_count);
+			topology.num_lm = min3(2U, dpu_kms->catalog->dsc_count,
+					       topology.num_dsc);
 		topology.num_dsc = topology.num_lm;
 	}
 
-	if (crtc_state->ctm || crtc_state->gamma_lut)
+	if (dspps)
 		topology.num_dspp = topology.num_lm;
 
 	return topology;
@@ -1561,6 +1584,7 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 	struct dpu_global_state *global_state;
 	struct dpu_crtc_state *cstate;
 	struct msm_display_topology topology;
+	bool color;
 	int ret;
 
 	/*
@@ -1575,9 +1599,22 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 	if (!crtc_state->enable)
 		return 0;
 
-	topology = dpu_crtc_get_topology(crtc, dpu_kms, crtc_state);
+	/*
+	 * The mixers take their DSPPs whenever some are free, so a CTM or gamma
+	 * LUT put on or taken off later needs no modeset (which blanks the
+	 * panel). Without free ones they go without, unless color is wanted now.
+	 */
+	color = crtc_state->ctm || crtc_state->gamma_lut;
+	topology = dpu_crtc_get_topology(crtc, dpu_kms, crtc_state,
+					 dpu_kms->catalog->dspp_count > 0);
 	ret = dpu_rm_reserve(&dpu_kms->rm, global_state,
 			     crtc_state->crtc, &topology);
+	if (ret && !color && topology.num_dspp) {
+		dpu_rm_release(global_state, crtc);
+		topology.num_dspp = 0;
+		ret = dpu_rm_reserve(&dpu_kms->rm, global_state,
+				     crtc_state->crtc, &topology);
+	}
 	if (ret)
 		return ret;
 
@@ -1669,6 +1706,13 @@ int dpu_crtc_check_mode_changed(struct drm_crtc_state *old_crtc_state,
 	    (!clone_mode_requested && clone_mode_enabled))
 		new_crtc_state->mode_changed = true;
 
+	/* A CTM needs the DSPPs: new resources for mixers reserved without. */
+	if (!old_crtc_state->ctm != !new_crtc_state->ctm &&
+	    !dpu_crtc_has_dspps(to_dpu_crtc_state(old_crtc_state))) {
+		new_crtc_state->mode_changed = true;
+		new_crtc_state->state->allow_modeset = true;
+	}
+
 	return 0;
 }
 
@@ -1698,7 +1742,7 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 
 	/* don't reallocate resources if only ACTIVE has beeen changed */
 	if (crtc_state->mode_changed || crtc_state->connectors_changed ||
-	    crtc_state->color_mgmt_changed) {
+	    (crtc_state->color_mgmt_changed && !dpu_crtc_has_dspps(cstate))) {
 		rc = dpu_crtc_assign_resources(crtc, crtc_state);
 		if (rc < 0)
 			return rc;

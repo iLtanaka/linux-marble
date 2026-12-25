@@ -8,6 +8,7 @@
 #include <linux/delay.h>
 #include <linux/device-id/of.h>
 #include <linux/gpio/consumer.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
@@ -47,6 +48,13 @@ struct nt37705_desc {
 	unsigned long mode_flags;
 	/* Delay after DSC is turned on, in ms. */
 	unsigned int dsc_delay_ms;
+	/*
+	 * How long the probe's reset holds a panel the bootloader left on
+	 * before it starts again. Cut short, it takes commands but does not
+	 * leave sleep, and stays dark until the next power cycle.
+	 */
+	unsigned int boot_reset_ms;
+	u8 dsc_version_minor;
 	unsigned int bits_per_component;
 	unsigned int slice_width;
 
@@ -62,6 +70,8 @@ struct nt37705_panel {
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
+	/* When the probe asserted the reset; 0 after the first prepare. */
+	ktime_t boot_reset;
 	struct drm_connector *connector;
 };
 
@@ -390,6 +400,77 @@ static int nt37705_csot_off(struct nt37705_panel *ctx)
 	return dsi_ctx.accum_err;
 }
 
+/* qcom,mdss-dsi-reset-sequence = <0 10 1 10 0 1 1 10> (level, ms) */
+static void nt37705_vili_reset(struct nt37705_panel *ctx)
+{
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(10000, 11000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(10000, 11000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(1000, 2000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(10000, 11000);
+}
+
+/*
+ * Vendor on-command of qcom,mdss_dsi_k3s_42_02_0a_dsc_cmd (Xiaomi 11T Pro).
+ * 60 Hz and 120 Hz differ only in the 0x2f frame rate command.
+ */
+static int nt37705_vili_on(struct nt37705_panel *ctx,
+			   const struct nt37705_mode *mode)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x05);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbe, 0x08);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0xab, 0xa8, 0x00, 0x0c,
+				     0xc2, 0x00, 0x03, 0x1c, 0x01, 0x7e, 0x00,
+				     0x0f, 0x08, 0xbb, 0x04, 0x3d, 0x10, 0xf0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x03, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x2c, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x07);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc0, 0x01, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_TEAR_ON, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_COLUMN_ADDRESS,
+				     0x00, 0x00, 0x04, 0x37);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_PAGE_ADDRESS,
+				     0x00, 0x00, 0x09, 0x5f);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x28);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb2, 0x08, 0x08);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, (u8[]){ 0x2f, mode->frame_rate }, 2);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc3, 0x9b, 0x01, 0x94, 0xd0,
+				     0x22, 0x02, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x06);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5, 0x2b, 0x0c, 0x32);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_EXIT_SLEEP_MODE, 0x00);
+	mipi_dsi_msleep(&dsi_ctx, 120);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_ON, 0x00);
+
+	return dsi_ctx.accum_err;
+}
+
+static int nt37705_vili_off(struct nt37705_panel *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_OFF, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_ENTER_SLEEP_MODE, 0x00);
+	mipi_dsi_msleep(&dsi_ctx, 100);
+
+	return dsi_ctx.accum_err;
+}
+
 /* The mode being set, found as panel-novatek-nt37706 does. */
 static const struct nt37705_mode *nt37705_mode(struct nt37705_panel *ctx)
 {
@@ -423,6 +504,13 @@ static int nt37705_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
+	if (ctx->boot_reset) {
+		s64 held = ktime_ms_delta(ktime_get(), ctx->boot_reset);
+
+		if (held < ctx->desc->boot_reset_ms)
+			msleep(ctx->desc->boot_reset_ms - held);
+		ctx->boot_reset = 0;
+	}
 	ctx->desc->reset(ctx);
 
 	ret = ctx->desc->on(ctx, nt37705_mode(ctx));
@@ -511,6 +599,43 @@ static const struct nt37705_mode nt37705_csot_modes[] = {
 	{ .mode = { NT37705_CSOT_MODE(48) }, .frame_rate = 0x05, .e0 = 0x00 },
 };
 
+static const struct nt37705_mode nt37705_vili_modes[] = {
+	{
+		.mode = {
+			.clock = (1080 + 133 + 2 + 130) * (2400 + 28 + 4 + 20) * 120 / 1000,
+			.hdisplay = 1080,
+			.hsync_start = 1080 + 133,
+			.hsync_end = 1080 + 133 + 2,
+			.htotal = 1080 + 133 + 2 + 130,
+			.vdisplay = 2400,
+			.vsync_start = 2400 + 28,
+			.vsync_end = 2400 + 28 + 4,
+			.vtotal = 2400 + 28 + 4 + 20,
+			.width_mm = 69,
+			.height_mm = 154,
+			.type = DRM_MODE_TYPE_DRIVER,
+		},
+		.frame_rate = 0x02,
+	},
+	{
+		.mode = {
+			.clock = (1080 + 448 + 2 + 440) * (2400 + 28 + 4 + 20) * 60 / 1000,
+			.hdisplay = 1080,
+			.hsync_start = 1080 + 448,
+			.hsync_end = 1080 + 448 + 2,
+			.htotal = 1080 + 448 + 2 + 440,
+			.vdisplay = 2400,
+			.vsync_start = 2400 + 28,
+			.vsync_end = 2400 + 28 + 4,
+			.vtotal = 2400 + 28 + 4 + 20,
+			.width_mm = 69,
+			.height_mm = 154,
+			.type = DRM_MODE_TYPE_DRIVER,
+		},
+		.frame_rate = 0x01,
+	},
+};
+
 static int nt37705_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
@@ -560,6 +685,19 @@ static int nt37705_csot_set_brightness(struct mipi_dsi_device *dsi, u16 brightne
 
 	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, hi, lo);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x04);
+	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, hi, lo);
+
+	return dsi_ctx.accum_err;
+}
+
+/*
+ * Big-endian 12-bit DBV (qcom,mdss-dsi-bl-inverted-dbv).
+ */
+static int nt37705_vili_set_brightness(struct mipi_dsi_device *dsi, u16 brightness)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	u8 hi = brightness >> 8, lo = brightness & 0xff;
+
 	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, hi, lo);
 
 	return dsi_ctx.accum_err;
@@ -627,6 +765,7 @@ static int nt37705_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
+	ctx->boot_reset = ktime_get();
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
@@ -650,7 +789,7 @@ static int nt37705_probe(struct mipi_dsi_device *dsi)
 	dsi->dsc = &ctx->dsc;
 
 	ctx->dsc.dsc_version_major = 1;
-	ctx->dsc.dsc_version_minor = 1;
+	ctx->dsc.dsc_version_minor = ctx->desc->dsc_version_minor ?: 1;
 
 	/* TODO: Pass slice_per_pkt = 2 */
 	ctx->dsc.slice_height = 12;
@@ -696,9 +835,27 @@ static const struct nt37705_desc nt37705_csot_desc = {
 	.max_brightness = 0x3ffc,
 };
 
+static const struct nt37705_desc nt37705_vili_desc = {
+	.modes = nt37705_vili_modes,
+	.num_modes = ARRAY_SIZE(nt37705_vili_modes),
+	.reset = nt37705_vili_reset,
+	.on = nt37705_vili_on,
+	.off = nt37705_vili_off,
+	.set_brightness = nt37705_vili_set_brightness,
+	.mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS,
+	.dsc_version_minor = 2,
+	/* 165 ms failed, 200 ms worked. */
+	.boot_reset_ms = 250,
+	.bits_per_component = 10,
+	.slice_width = 1080,
+	.brightness = 1024,
+	.max_brightness = 4095,
+};
+
 static const struct of_device_id nt37705_of_match[] = {
 	{ .compatible = "boe,bj631jhm-t71-d900", .data = &nt37705_boe_desc },
 	{ .compatible = "csot,nt37705-v1", .data = &nt37705_csot_desc },
+	{ .compatible = "csot,nt37705-vili", .data = &nt37705_vili_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, nt37705_of_match);

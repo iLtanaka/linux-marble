@@ -37,11 +37,9 @@
 #define OV50D40_MODE_STREAMING		BIT(0)
 
 /*
- * Exposure and VTS count rows of half an output line: the binned mode
- * reads two of them per line. The controls are in output lines.
+ * Exposure and VTS count sensor rows; the 2x2 binned modes read two of them
+ * per output line. The controls are in output lines.
  */
-#define OV50D40_ROWS_PER_LINE		2
-
 #define OV50D40_REG_EXPOSURE		CCI_REG16(0x3501)
 #define OV50D40_EXPOSURE_MIN		2
 #define OV50D40_EXPOSURE_STEP		1
@@ -55,7 +53,7 @@
 #define OV50D40_AGAIN_DEFAULT		0x0100
 
 #define OV50D40_REG_VTS			CCI_REG16(0x380e)
-#define OV50D40_VTS_MAX			(0xffff / OV50D40_ROWS_PER_LINE)
+#define OV50D40_VTS_MAX			0xffff
 
 #define to_ov50d40(_sd)			container_of(_sd, struct ov50d40, sd)
 
@@ -71,11 +69,15 @@ struct ov50d40_reg_list {
 struct ov50d40_mode {
 	u32 width;
 	u32 height;
+	struct v4l2_rect crop;
 	u32 hts;
 	u32 vts;
 	u32 exposure;
+	unsigned int rows_per_line;
 
 	const struct ov50d40_reg_list reg_list;
+	/* Written after reg_list, as the changes from the full field of view */
+	const struct ov50d40_reg_list delta;
 };
 
 /* Stock power-up order */
@@ -1877,17 +1879,302 @@ static const struct cci_reg_sequence ov50d40_4096x3072_mode[] = {
 	{ CCI_REG8(0x801a), 0x83 },
 };
 
+/*
+ * The other stock modes, as their differences from the 4096x3072 one.
+ * Mirroring and flipping (0x3820, 0x3821 bit 2) follow the 4096x3072 mode.
+ */
+static const struct cci_reg_sequence ov50d40_4096x2304_delta[] = {
+	{ CCI_REG8(0x3738), 0x60 },
+	{ CCI_REG8(0x373c), 0x40 },
+	{ CCI_REG8(0x373d), 0x12 },
+	{ CCI_REG8(0x3802), 0x03 },
+	{ CCI_REG8(0x3806), 0x15 },
+	{ CCI_REG8(0x380a), 0x09 },
+	{ CCI_REG8(0x380d), 0x45 },
+	{ CCI_REG8(0x381a), 0x09 },
+	{ CCI_REG8(0x381b), 0xfc },
+	{ CCI_REG8(0x381d), 0x45 },
+	{ CCI_REG8(0x384d), 0x45 },
+	{ CCI_REG8(0x388b), 0x10 },
+	{ CCI_REG8(0x388e), 0x09 },
+	{ CCI_REG8(0x388f), 0x00 },
+	{ CCI_REG8(0x801a), 0x6a },
+	{ CCI_REG8(0x8014), 0x14 },
+	{ CCI_REG8(0x801d), 0x6a },
+};
+
+static const struct cci_reg_sequence ov50d40_2048x1152_delta[] = {
+	{ CCI_REG8(0x3684), 0x00 },
+	{ CCI_REG8(0x3738), 0x60 },
+	{ CCI_REG8(0x373c), 0x40 },
+	{ CCI_REG8(0x373d), 0x12 },
+	{ CCI_REG8(0x3802), 0x03 },
+	{ CCI_REG8(0x3806), 0x15 },
+	{ CCI_REG8(0x3808), 0x08 },
+	{ CCI_REG8(0x380a), 0x04 },
+	{ CCI_REG8(0x380b), 0x80 },
+	{ CCI_REG8(0x380d), 0x45 },
+	{ CCI_REG8(0x3811), 0x09 },
+	{ CCI_REG8(0x3813), 0x08 },
+	{ CCI_REG8(0x3814), 0x31 },
+	{ CCI_REG8(0x3815), 0x31 },
+	{ CCI_REG8(0x381a), 0x06 },
+	{ CCI_REG8(0x381b), 0x4a },
+	{ CCI_REG8(0x381d), 0x45 },
+	{ CCI_REG8(0x3820), 0x07 },
+	{ CCI_REG8(0x3821), 0x53 },
+	{ CCI_REG8(0x3837), 0x04 },
+	{ CCI_REG8(0x384d), 0x45 },
+	{ CCI_REG8(0x3889), 0x00 },
+	{ CCI_REG8(0x388b), 0x00 },
+	{ CCI_REG8(0x388c), 0x00 },
+	{ CCI_REG8(0x388d), 0x00 },
+	{ CCI_REG8(0x388e), 0x00 },
+	{ CCI_REG8(0x388f), 0x00 },
+	{ CCI_REG8(0x4500), 0x0c },
+	{ CCI_REG8(0x4c00), 0xc2 },
+	{ CCI_REG8(0x4c14), 0x00 },
+	{ CCI_REG8(0x4c15), 0x02 },
+	{ CCI_REG8(0x4c16), 0x04 },
+	{ CCI_REG8(0x4c17), 0x06 },
+	{ CCI_REG8(0x4c1b), 0x08 },
+	{ CCI_REG8(0x4c34), 0x00 },
+	{ CCI_REG8(0x4c35), 0x02 },
+	{ CCI_REG8(0x4c36), 0x04 },
+	{ CCI_REG8(0x4c37), 0x06 },
+	{ CCI_REG8(0x4c3b), 0x08 },
+	{ CCI_REG8(0x4c54), 0x00 },
+	{ CCI_REG8(0x4c55), 0x02 },
+	{ CCI_REG8(0x4c56), 0x04 },
+	{ CCI_REG8(0x4c57), 0x06 },
+	{ CCI_REG8(0x4c5b), 0x08 },
+	{ CCI_REG8(0x4c62), 0x08 },
+	{ CCI_REG8(0x4c66), 0x06 },
+	{ CCI_REG8(0x4c68), 0x08 },
+	{ CCI_REG8(0x4c6a), 0x06 },
+	{ CCI_REG8(0x4010), 0xf8 },
+	{ CCI_REG8(0x4016), 0x05 },
+	{ CCI_REG8(0x4018), 0x05 },
+	{ CCI_REG8(0x4031), 0x02 },
+	{ CCI_REG8(0x4033), 0x02 },
+	{ CCI_REG8(0x4034), 0x00 },
+	{ CCI_REG8(0x4035), 0x00 },
+	{ CCI_REG8(0x4036), 0x00 },
+	{ CCI_REG8(0x4037), 0x00 },
+	{ CCI_REG8(0x4040), 0x00 },
+	{ CCI_REG8(0x4041), 0x00 },
+	{ CCI_REG8(0x4042), 0x00 },
+	{ CCI_REG8(0x4043), 0x00 },
+	{ CCI_REG8(0x4045), 0x00 },
+	{ CCI_REG8(0x4047), 0x00 },
+	{ CCI_REG8(0x45c0), 0x60 },
+	{ CCI_REG8(0x4641), 0x00 },
+	{ CCI_REG8(0x480e), 0x00 },
+	{ CCI_REG8(0x4813), 0x00 },
+	{ CCI_REG8(0x4931), 0x04 },
+	{ CCI_REG8(0x4933), 0x04 },
+	{ CCI_REG8(0x4934), 0x00 },
+	{ CCI_REG8(0x4935), 0x00 },
+	{ CCI_REG8(0x4936), 0x00 },
+	{ CCI_REG8(0x4937), 0x00 },
+	{ CCI_REG8(0x4940), 0x00 },
+	{ CCI_REG8(0x4941), 0x2c },
+	{ CCI_REG8(0x4942), 0x00 },
+	{ CCI_REG8(0x4943), 0x2c },
+	{ CCI_REG8(0x4945), 0x00 },
+	{ CCI_REG8(0x4947), 0x00 },
+	{ CCI_REG8(0x5000), 0xf5 },
+	{ CCI_REG8(0x5007), 0x0e },
+	{ CCI_REG8(0x51d2), 0x84 },
+	{ CCI_REG8(0x51d3), 0x00 },
+	{ CCI_REG8(0x51de), 0x03 },
+	{ CCI_REG8(0x51df), 0x03 },
+	{ CCI_REG8(0x51e0), 0x01 },
+	{ CCI_REG8(0x51e1), 0x01 },
+	{ CCI_REG8(0x5205), 0x0c },
+	{ CCI_REG8(0x5332), 0x22 },
+	{ CCI_REG8(0x5333), 0x22 },
+	{ CCI_REG8(0x801a), 0x6a },
+	{ CCI_REG8(0x8014), 0x14 },
+	{ CCI_REG8(0x801d), 0x6a },
+};
+
+static const struct cci_reg_sequence ov50d40_1920x1080_delta[] = {
+	{ CCI_REG8(0x3606), 0x00 },
+	{ CCI_REG8(0x3627), 0x81 },
+	{ CCI_REG8(0x3628), 0xc8 },
+	{ CCI_REG8(0x3684), 0x00 },
+	{ CCI_REG8(0x3738), 0x60 },
+	{ CCI_REG8(0x373c), 0x40 },
+	{ CCI_REG8(0x373d), 0x12 },
+	{ CCI_REG8(0x3761), 0x18 },
+	{ CCI_REG8(0x3767), 0x38 },
+	{ CCI_REG8(0x3768), 0x48 },
+	{ CCI_REG8(0x3769), 0x58 },
+	{ CCI_REG8(0x3801), 0xe0 },
+	{ CCI_REG8(0x3802), 0x03 },
+	{ CCI_REG8(0x3803), 0x70 },
+	{ CCI_REG8(0x3804), 0x1f },
+	{ CCI_REG8(0x3805), 0x5f },
+	{ CCI_REG8(0x3806), 0x14 },
+	{ CCI_REG8(0x3807), 0xcf },
+	{ CCI_REG8(0x3808), 0x07 },
+	{ CCI_REG8(0x3809), 0x80 },
+	{ CCI_REG8(0x380a), 0x04 },
+	{ CCI_REG8(0x380b), 0x38 },
+	{ CCI_REG8(0x380d), 0x45 },
+	{ CCI_REG8(0x3814), 0x31 },
+	{ CCI_REG8(0x3815), 0x31 },
+	{ CCI_REG8(0x381a), 0x02 },
+	{ CCI_REG8(0x381b), 0x78 },
+	{ CCI_REG8(0x381d), 0x45 },
+	{ CCI_REG8(0x3820), 0x47 },
+	{ CCI_REG8(0x3837), 0x04 },
+	{ CCI_REG8(0x384d), 0x45 },
+	{ CCI_REG8(0x3889), 0x00 },
+	{ CCI_REG8(0x388b), 0x00 },
+	{ CCI_REG8(0x388c), 0x00 },
+	{ CCI_REG8(0x388d), 0x00 },
+	{ CCI_REG8(0x388e), 0x00 },
+	{ CCI_REG8(0x388f), 0x00 },
+	{ CCI_REG8(0x396b), 0x62 },
+	{ CCI_REG8(0x4505), 0x01 },
+	{ CCI_REG8(0x4c00), 0xc2 },
+	{ CCI_REG8(0x4c14), 0x00 },
+	{ CCI_REG8(0x4c15), 0x02 },
+	{ CCI_REG8(0x4c16), 0x04 },
+	{ CCI_REG8(0x4c17), 0x06 },
+	{ CCI_REG8(0x4c1b), 0x08 },
+	{ CCI_REG8(0x4c34), 0x00 },
+	{ CCI_REG8(0x4c35), 0x02 },
+	{ CCI_REG8(0x4c36), 0x04 },
+	{ CCI_REG8(0x4c37), 0x06 },
+	{ CCI_REG8(0x4c3b), 0x08 },
+	{ CCI_REG8(0x4c54), 0x00 },
+	{ CCI_REG8(0x4c55), 0x02 },
+	{ CCI_REG8(0x4c56), 0x04 },
+	{ CCI_REG8(0x4c57), 0x06 },
+	{ CCI_REG8(0x4c5b), 0x08 },
+	{ CCI_REG8(0x4c62), 0x07 },
+	{ CCI_REG8(0x4c63), 0x80 },
+	{ CCI_REG8(0x4c66), 0x04 },
+	{ CCI_REG8(0x4c67), 0x38 },
+	{ CCI_REG8(0x4c68), 0x07 },
+	{ CCI_REG8(0x4c69), 0x80 },
+	{ CCI_REG8(0x4c6a), 0x04 },
+	{ CCI_REG8(0x4c6b), 0x38 },
+	{ CCI_REG8(0x4010), 0xf8 },
+	{ CCI_REG8(0x4016), 0x05 },
+	{ CCI_REG8(0x4018), 0x05 },
+	{ CCI_REG8(0x4031), 0x04 },
+	{ CCI_REG8(0x4033), 0x04 },
+	{ CCI_REG8(0x4034), 0x00 },
+	{ CCI_REG8(0x4035), 0x01 },
+	{ CCI_REG8(0x4036), 0x00 },
+	{ CCI_REG8(0x4037), 0x01 },
+	{ CCI_REG8(0x4040), 0x00 },
+	{ CCI_REG8(0x4041), 0x0c },
+	{ CCI_REG8(0x4042), 0x00 },
+	{ CCI_REG8(0x4043), 0x0c },
+	{ CCI_REG8(0x4044), 0x0f },
+	{ CCI_REG8(0x4045), 0xe0 },
+	{ CCI_REG8(0x4046), 0x0f },
+	{ CCI_REG8(0x4047), 0xe0 },
+	{ CCI_REG8(0x4583), 0x07 },
+	{ CCI_REG8(0x4584), 0xa0 },
+	{ CCI_REG8(0x45c0), 0x60 },
+	{ CCI_REG8(0x4641), 0x00 },
+	{ CCI_REG8(0x480e), 0x00 },
+	{ CCI_REG8(0x4813), 0x00 },
+	{ CCI_REG8(0x4931), 0x04 },
+	{ CCI_REG8(0x4933), 0x04 },
+	{ CCI_REG8(0x4934), 0x00 },
+	{ CCI_REG8(0x4935), 0x01 },
+	{ CCI_REG8(0x4936), 0x00 },
+	{ CCI_REG8(0x4937), 0x01 },
+	{ CCI_REG8(0x4940), 0x00 },
+	{ CCI_REG8(0x4941), 0x0c },
+	{ CCI_REG8(0x4942), 0x00 },
+	{ CCI_REG8(0x4943), 0x0c },
+	{ CCI_REG8(0x4944), 0x0f },
+	{ CCI_REG8(0x4945), 0xe0 },
+	{ CCI_REG8(0x4946), 0x0f },
+	{ CCI_REG8(0x4947), 0xe0 },
+	{ CCI_REG8(0x5000), 0x55 },
+	{ CCI_REG8(0x5001), 0x00 },
+	{ CCI_REG8(0x5007), 0x0e },
+	{ CCI_REG8(0x801a), 0x6a },
+	{ CCI_REG8(0x8014), 0x14 },
+	{ CCI_REG8(0x801d), 0x6a },
+};
+
 static const struct ov50d40_mode ov50d40_supported_modes[] = {
 	{
 		/* 2x2 binned full field of view, 30.01 fps */
 		.width = 4096,
 		.height = 3072,
+		.crop = { 0, 0, 8192, 6144 },
 		.hts = 6467,
 		.vts = 3920,
 		.exposure = 3912,
+		.rows_per_line = 2,
 		.reg_list = {
 			.regs = ov50d40_4096x3072_mode,
 			.num_regs = ARRAY_SIZE(ov50d40_4096x3072_mode),
+		},
+	},
+	{
+		/* 2x2 binned 16:9, 60 fps */
+		.width = 4096,
+		.height = 2304,
+		.crop = { 0, 768, 8192, 4608 },
+		.hts = 4945,
+		.vts = 2564,
+		.exposure = 2530,
+		.rows_per_line = 2,
+		.reg_list = {
+			.regs = ov50d40_4096x3072_mode,
+			.num_regs = ARRAY_SIZE(ov50d40_4096x3072_mode),
+		},
+		.delta = {
+			.regs = ov50d40_4096x2304_delta,
+			.num_regs = ARRAY_SIZE(ov50d40_4096x2304_delta),
+		},
+	},
+	{
+		/* 4x4 binned 16:9, 120 fps */
+		.width = 2048,
+		.height = 1152,
+		.crop = { 0, 768, 8192, 4608 },
+		.hts = 4945,
+		.vts = 1282,
+		.exposure = 1272,
+		.rows_per_line = 2,
+		.reg_list = {
+			.regs = ov50d40_4096x3072_mode,
+			.num_regs = ARRAY_SIZE(ov50d40_4096x3072_mode),
+		},
+		.delta = {
+			.regs = ov50d40_2048x1152_delta,
+			.num_regs = ARRAY_SIZE(ov50d40_2048x1152_delta),
+		},
+	},
+	{
+		/* 4x4 binned 1080p crop, 240 fps */
+		.width = 1920,
+		.height = 1080,
+		.crop = { 256, 912, 7680, 4320 },
+		.hts = 2473,
+		.vts = 1280,
+		.exposure = 1220,
+		.rows_per_line = 1,
+		.reg_list = {
+			.regs = ov50d40_4096x3072_mode,
+			.num_regs = ARRAY_SIZE(ov50d40_4096x3072_mode),
+		},
+		.delta = {
+			.regs = ov50d40_1920x1080_delta,
+			.num_regs = ARRAY_SIZE(ov50d40_1920x1080_delta),
 		},
 	},
 };
@@ -1919,12 +2206,12 @@ static int ov50d40_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_EXPOSURE:
 		ret = cci_write(ov50d40->regmap, OV50D40_REG_EXPOSURE,
-				ctrl->val * OV50D40_ROWS_PER_LINE, NULL);
+				ctrl->val * mode->rows_per_line, NULL);
 		break;
 	case V4L2_CID_VBLANK:
 		ret = cci_write(ov50d40->regmap, OV50D40_REG_VTS,
 				(ctrl->val + mode->height) *
-				OV50D40_ROWS_PER_LINE, NULL);
+				mode->rows_per_line, NULL);
 		break;
 	default:
 		ret = -EINVAL;
@@ -1964,7 +2251,7 @@ static int ov50d40_init_controls(struct ov50d40 *ov50d40)
 						OV50D40_PIXEL_RATE);
 
 	hblank = mode->hts - mode->width;
-	ov50d40->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &ov50d40_ctrl_ops,
+	ov50d40->hblank = v4l2_ctrl_new_std(ctrl_hdlr, NULL,
 					    V4L2_CID_HBLANK, hblank,
 					    hblank, 1, hblank);
 	if (ov50d40->hblank)
@@ -1973,8 +2260,8 @@ static int ov50d40_init_controls(struct ov50d40 *ov50d40)
 	vblank = mode->vts - mode->height;
 	ov50d40->vblank = v4l2_ctrl_new_std(ctrl_hdlr, &ov50d40_ctrl_ops,
 					    V4L2_CID_VBLANK, vblank,
-					    OV50D40_VTS_MAX - mode->height, 1,
-					    vblank);
+					    OV50D40_VTS_MAX / mode->rows_per_line -
+					    mode->height, 1, vblank);
 
 	v4l2_ctrl_new_std(ctrl_hdlr, &ov50d40_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
 			  OV50D40_AGAIN_MIN, OV50D40_AGAIN_MAX,
@@ -2034,6 +2321,8 @@ static int ov50d40_enable_streams(struct v4l2_subdev *sd,
 			    ARRAY_SIZE(ov50d40_init), &ret);
 	cci_multi_reg_write(ov50d40->regmap, reg_list->regs,
 			    reg_list->num_regs, &ret);
+	cci_multi_reg_write(ov50d40->regmap, ov50d40->mode->delta.regs,
+			    ov50d40->mode->delta.num_regs, &ret);
 	if (ret)
 		goto error;
 
@@ -2100,12 +2389,16 @@ static int ov50d40_set_pad_format(struct v4l2_subdev *sd,
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || ov50d40->mode == mode)
 		goto set_format;
 
+	if (v4l2_subdev_is_streaming(sd))
+		return -EBUSY;
+
 	hblank = mode->hts - mode->width;
 	__v4l2_ctrl_modify_range(ov50d40->hblank, hblank, hblank, 1, hblank);
 
 	vblank = mode->vts - mode->height;
 	__v4l2_ctrl_modify_range(ov50d40->vblank, vblank,
-				 OV50D40_VTS_MAX - mode->height, 1, vblank);
+				 OV50D40_VTS_MAX / mode->rows_per_line -
+				 mode->height, 1, vblank);
 	__v4l2_ctrl_s_ctrl(ov50d40->vblank, vblank);
 
 	exposure_max = mode->vts - OV50D40_EXPOSURE_MARGIN;
@@ -2161,10 +2454,11 @@ static int ov50d40_get_selection(struct v4l2_subdev *sd,
 {
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
+		sel->r = to_ov50d40(sd)->mode->crop;
+		return 0;
 	case V4L2_SEL_TGT_CROP_DEFAULT:
 	case V4L2_SEL_TGT_CROP_BOUNDS:
 	case V4L2_SEL_TGT_NATIVE_SIZE:
-		/* The binned mode reads the full 8192x6144 array */
 		sel->r.left = 0;
 		sel->r.top = 0;
 		sel->r.width = 8192;

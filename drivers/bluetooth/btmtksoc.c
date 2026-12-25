@@ -19,8 +19,10 @@
 #include <linux/jiffies.h>
 #include <linux/kfifo.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/of_device.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/skbuff.h>
@@ -45,43 +47,63 @@
 #define CONN_RGU_BGF_PWR_ON			BIT(7)
 #define CONN_RGU_BGF_CPU_SW_RST			0x00124
 #define CONN_RGU_BGF_CPU_SW_RST_B		BIT(0)
+#define CONN_RGU_ON_SEMA_M1_SW_RST		0x0015c
+#define CONN_RGU_ON_SEMA_M1_SW_RST_B		BIT(0)
 #define CONN_RGU_BGF_ON_TOP_PWR_ACK		0x00414
 #define CONN_RGU_BGF_ON_PWR_ACK_MASK		GENMASK(25, 24)
 #define CONN_RGU_BGF_OFF_TOP_PWR_ACK		0x00424
 #define CONN_RGU_BGF_OFF_PWR_ACK_B		BIT(24)
 #define CONN_RGU_BGF_OFF_PWR_ACK_S		BIT(0)
 
-#define CONN_CFG_VERSION			0x01000
+#define CONN_CFG_VERSION_MT6877_OFFS		0x01000
 #define CONN_CFG_VERSION_MT6877			0x02060002
+#define CONN_CFG_VERSION_MT6897_OFFS		0x11000
+#define CONN_CFG_VERSION_MT6897			0x02050400
 #define CONN_CFG_BT_PWRCTLCR0			0x01208
 #define CONN_CFG_BT_FUNC_EN			BIT(0)
-#define CONN_CFG_EMI_CTL_BT			0x01418
+#define CONN_CFG_PWRCTRL1			0x01210
+#define CONN_CFG_PWRCTRL1_RDY			BIT(16)
+#define CONN_CFG_RC_CTL_0_BT_MT6897		0x01360
+#define CONN_CFG_RC_CTL_BT_ACK_MASK		BIT(15)
+#define CONN_CFG_RC_CTL_BT_XO_STATE		GENMASK(20, 17)
+#define CONN_CFG_RC_CTL_BT_XO_IDLE		8
+#define CONN_CFG_EMI_CTL_BT_MT6877		0x01418
+#define CONN_CFG_EMI_CTL_BT_MT6897		0x11118
 #define CONN_CFG_EMI_CTL_BT_EMI_REQ		BIT(0)
 #define CONN_CFG_EMI_CTL_BT_SRCCLKENA		BIT(1)
 #define CONN_CFG_EMI_CTL_BT_AP_BUS_REQ		BIT(2)
 #define CONN_CFG_EMI_CTL_BT_APSRC_REQ		BIT(3)
 #define CONN_CFG_EMI_CTL_BT_INFRA_REQ		BIT(5)
 
-#define CONN_CFG_CONN2BT_SLP_CTL		0x01550
-#define CONN_CFG_CONN2BT_SLP_STA		0x01554
-#define CONN_CFG_BT2CONN_SLP_CTL		0x01560
-#define CONN_CFG_BT2CONN_SLP_STA		0x01564
+#define CONN_CFG_CONN2BT_SLP_MT6877		0x01550
+#define CONN_CFG_BT2CONN_SLP_MT6877		0x01560
+#define CONN_CFG_CONN2BT_SLP_MT6897		0x01450
+#define CONN_CFG_BT2CONN_SLP_MT6897		0x01460
 #define CONN_GALS_SLP_TX_EN			BIT(0)
 #define CONN_GALS_SLP_RX_EN			BIT(4)
 #define CONN_GALS_SLP_RX_ACK			BIT(22)
 #define CONN_GALS_SLP_TX_ACK			BIT(23)
 
-#define CONN_WT_SLP_TOP_CK_2			0x05128
+#define CONN_WT_SLP_TOP_CK_2_MT6877		0x05128
+#define CONN_WT_SLP_TOP_CK_2_MT6897		0x03128
 #define CONN_WT_SLP_TOP_CK_EN			BIT(0)
 #define CONN_WT_SLP_TOP_CK_BUSY			BIT(1)
 
+#define CONN_BGF_DBG_MCU_PC_DATA		0x23a00
+#define CONN_BGF_DBG_MCU_PC_SEL			0x23a04
+#define CONN_BGF_DBG_MCU_PC_SEL_VAL		0xc0010d2a
+#define CONN_BGF_CCIF4_PCCIF_ACK		0x3e014
+#define CONN_BGF_MCUCIRQ			0x3f00c
+#define CONN_BGF_MCUCIRQ_BEIF_WAKE		(BIT(0) | BIT(1))
 #define CONN_BGF_SW_IRQ_STATUS			0x3f010
 #define CONN_BGF_SW_IRQ_RESET			0x3f014
 #define CONN_BGF_SW_IRQ_FW_LOG			BIT(0)
 #define CONN_BGF_SW_IRQ_SUBSYS_RST		BIT(1)
 #define CONN_BGF_SW_IRQ_WHOLE_RST		BIT(2)
+#define CONN_BGF_SW_IRQ_FW2AP_NOTIFY		BIT(3)
 
-#define CONN_SYSRAM_BASE			0x50000
+#define CONN_SYSRAM_BASE_MT6877			0x50000
+#define CONN_SYSRAM_BASE_MT6897			0x51000
 #define CONN_SYSRAM_CAL_SIZE			0x01000
 #define CONN_CAL_READY_PATTERN			0x5ad02ea5
 
@@ -95,8 +117,15 @@
 #define CONN_HOST_BGF_IRQ_FW_OWN_SET		BIT(0)
 #define CONN_HOST_WAKEUP_BT			0x601a8
 #define CONN_HOST_WAKEUP_BT_EN			BIT(0)
+#define CONN_HOST_REMAP_MCU_EMI			0x601c4
 #define CONN_HOST_BGF_MCU_PC			0x6022c
 #define CONN_HOST_BGF_MAILBOX_DBG		0x60268
+#define CONN_HOST_CONNSYS_PWR_STATES		0x60a10
+#define CONN_HOST_BGF_ON_ISO_EN_MASK		GENMASK(19, 18)
+#define CONN_HOST_BGF_ON_ISO_EN_VAL		BIT(18)
+#define CONN_HOST_BGF_MONFLG_ON_OUT		0x60c00
+#define CONN_HOST_BGF_CONNINFRA_RDY		BIT(15)
+#define CONN_HOST_CR_HOSTCSR2BGF_ON_DBG_SEL	0x60c04
 
 #define CONN_SEMA_BGF_REL_START			0x71200
 #define CONN_SEMA_BGF_REL_END			0x71260
@@ -108,8 +137,23 @@
 #define BGF_MCCR_AHB_STOP			BIT(2)
 #define BGF_MCU_CFG_SW_DBG_CTL			0x0016c
 #define BGF_MCU_ROM_IDLE			0x1d1e
-#define BGF_IP_VERSION				0x12010
+#define BGF_IP_VERSION_MT6877_OFFS		0x12010
 #define BGF_IP_VERSION_MT6877			0x02040200
+#define BGF_IP_VERSION_MT6897_OFFS		0x12000
+#define BGF_IP_VERSION_MT6897			0x02080000
+#define BGF_CKGEN0_HCLK_FRZ_WIN			0x12100
+#define BGF_CKGEN0_HCLK_FRZ_WIN_EN		BIT(2)
+#define BGF_MCUSYS_DLY_CHAIN_CTL		0x20284
+#define BGF_MCUSYS_DLY_CHAIN_MASK		GENMASK(19, 16)
+#define BGF_MCUSYS_DLY_CHAIN_VAL		0x80000
+
+/* BEIF (BT over EMI Interface) shared memory layout */
+#define BEIF_EMI_OFFSET_MT6897			0xba0000
+#define BEIF_EMI_SIZE_MT6897			(32 * 1024)
+#define BEIF_HEADER_KEY				0x55665566
+#define BEIF_HEADER_VERSION			0
+#define BEIF_GUARD_PATTERN			0xdeadbeef
+#define BEIF_GUARD_SIZE				32
 
 /* BTIF register offsets from 0x1100c000 */
 #define BTIF_RBR				0x00
@@ -173,15 +217,64 @@ enum {
 	BTMTKSOC_TX_WAIT_VND_EVT,
 };
 
+struct btmtksoc_beif_hdr {
+	u32 key;
+	u32 version;
+	u32 host_ctrl_offset;
+	u32 fw_ctrl_offset;
+	u32 h2c_buf_offset;
+	u32 h2c_buf_size;
+	u32 c2h_buf_offset;
+	u32 c2h_buf_size;
+};
+
+struct btmtksoc_beif_ctrl {
+	u32 tx_push;
+	u32 rx_pop;
+	u32 dir;
+	u32 mode;
+	u32 burst_size;
+	u32 packet_size;
+	u32 status;
+	u32 guardp;
+};
+
+struct btmtksoc_soc_data {
+	u32 conn_cfg_ver_offs;
+	u32 conn_cfg_ver;
+	u32 gals_conn2bt_offs;
+	u32 gals_bt2conn_offs;
+	u32 wt_slp_top_ck_2_offs;
+	u32 emi_ctl_bt_offs;
+	u32 sysram_base;
+	u32 bgf_ip_ver_offs;
+	u32 bgf_ip_ver;
+	u32 beif_emi_offs;
+	u32 beif_emi_size;
+	bool use_beif;
+	bool preloaded_fw;
+	bool check_conninfra_rdy;
+	bool use_iso_pwr_ack;
+	bool has_cmdbt_rdy;
+	bool reset_sema_m1;
+};
+
 struct btmtksoc {
 	struct device *dev;
 	struct hci_dev *hdev;
 	struct mtk_consys *consys;
+	const struct btmtksoc_soc_data *data;
 
 	void __iomem *conn_base;
 	void __iomem *bgf_base;
 	void __iomem *btif_base;
+	void __iomem *beif_base;
+	u32 beif_h2c_offs;
+	u32 beif_c2h_offs;
+	u32 beif_buf_size;
 	struct clk *btif_clk;
+	struct mutex conninfra_lock;
+	unsigned int conninfra_ref;
 
 	int btif_irq;
 	int wakeup_irq;
@@ -277,26 +370,52 @@ static void btmtksoc_disable_wakeup_irq(struct btmtksoc *bdev)
 
 static int btmtksoc_wake_conninfra(struct btmtksoc *bdev)
 {
+	const struct btmtksoc_soc_data *d = bdev->data;
 	u32 val;
-	int ret;
+	int ret = 0;
+
+	mutex_lock(&bdev->conninfra_lock);
+	if (bdev->conninfra_ref++)
+		goto out;
 
 	conn_set(bdev, CONN_HOST_WAKEUP_BT, CONN_HOST_WAKEUP_BT_EN);
 	udelay(200);
 
-	ret = readl_poll_timeout(bdev->conn_base + CONN_CFG_VERSION, val,
-				 val == CONN_CFG_VERSION_MT6877, 1000, 15000);
+	ret = readl_poll_timeout(bdev->conn_base + d->conn_cfg_ver_offs, val,
+				 val == d->conn_cfg_ver, 1000, 15000);
 	if (ret) {
 		dev_err(bdev->dev, "conninfra version mismatch: %#010x\n", val);
-		conn_clr(bdev, CONN_HOST_WAKEUP_BT, CONN_HOST_WAKEUP_BT_EN);
-		return ret;
+		goto err;
 	}
 
-	return 0;
+	if (d->check_conninfra_rdy) {
+		ret = readl_poll_timeout(bdev->conn_base + CONN_CFG_PWRCTRL1,
+					 val, val & CONN_CFG_PWRCTRL1_RDY,
+					 500, 10000);
+		if (ret) {
+			dev_err(bdev->dev, "conninfra ready timeout: %#010x\n",
+				val);
+			goto err;
+		}
+	}
+
+out:
+	mutex_unlock(&bdev->conninfra_lock);
+	return ret;
+
+err:
+	conn_clr(bdev, CONN_HOST_WAKEUP_BT, CONN_HOST_WAKEUP_BT_EN);
+	bdev->conninfra_ref--;
+	mutex_unlock(&bdev->conninfra_lock);
+	return ret;
 }
 
 static void btmtksoc_release_conninfra(struct btmtksoc *bdev)
 {
-	conn_clr(bdev, CONN_HOST_WAKEUP_BT, CONN_HOST_WAKEUP_BT_EN);
+	mutex_lock(&bdev->conninfra_lock);
+	if (bdev->conninfra_ref && --bdev->conninfra_ref == 0)
+		conn_clr(bdev, CONN_HOST_WAKEUP_BT, CONN_HOST_WAKEUP_BT_EN);
+	mutex_unlock(&bdev->conninfra_lock);
 }
 
 static int btmtksoc_load_emi_fw(struct btmtksoc *bdev, const char *name)
@@ -345,12 +464,32 @@ out:
 
 static int btmtksoc_bgfsys_power_on(struct btmtksoc *bdev)
 {
+	const struct btmtksoc_soc_data *d = bdev->data;
 	u32 val;
 	int ret;
 
 	ret = btmtksoc_wake_conninfra(bdev);
 	if (ret)
 		return ret;
+
+	/*
+	 * On MT6897, when BGFSYS powers off while conninfra stays up for
+	 * another radio (e.g. Wi-Fi), the BT RC XO state machine can remain
+	 * waiting for a host SRCLKEN_RC off-ack (state 7 instead of idle 8),
+	 * which blocks BGFSYS_OFF_TOP from powering back on. Briefly masking
+	 * the ack lets the FSM finish returning to idle cleanly.
+	 */
+	if (d->has_cmdbt_rdy &&
+	    FIELD_GET(CONN_CFG_RC_CTL_BT_XO_STATE,
+		      conn_rr(bdev, CONN_CFG_RC_CTL_0_BT_MT6897)) !=
+	    CONN_CFG_RC_CTL_BT_XO_IDLE) {
+		conn_set(bdev, CONN_CFG_RC_CTL_0_BT_MT6897,
+			 CONN_CFG_RC_CTL_BT_ACK_MASK);
+		udelay(100);
+		conn_clr(bdev, CONN_CFG_RC_CTL_0_BT_MT6897,
+			 CONN_CFG_RC_CTL_BT_ACK_MASK);
+		udelay(100);
+	}
 
 	/* Hold BGFSYS N10 MCU in reset while powering up */
 	conn_clr(bdev, CONN_RGU_BGF_CPU_SW_RST, CONN_RGU_BGF_CPU_SW_RST_B);
@@ -361,11 +500,19 @@ static int btmtksoc_bgfsys_power_on(struct btmtksoc *bdev)
 		 FIELD_PREP(CONN_RGU_BGF_PWR_KEY, CONN_RGU_BGF_PWR_KEY_VAL) |
 		 CONN_RGU_BGF_PWR_ON);
 
-	ret = readl_poll_timeout(bdev->conn_base + CONN_RGU_BGF_ON_TOP_PWR_ACK,
-				 val,
-				 (val & CONN_RGU_BGF_ON_PWR_ACK_MASK) ==
-				 CONN_RGU_BGF_ON_PWR_ACK_MASK,
-				 500, 50000);
+	if (d->use_iso_pwr_ack) {
+		ret = readl_poll_timeout(bdev->conn_base +
+					 CONN_HOST_CONNSYS_PWR_STATES, val,
+					 (val & CONN_HOST_BGF_ON_ISO_EN_MASK) ==
+					 CONN_HOST_BGF_ON_ISO_EN_VAL,
+					 500, 50000);
+	} else {
+		ret = readl_poll_timeout(bdev->conn_base +
+					 CONN_RGU_BGF_ON_TOP_PWR_ACK, val,
+					 (val & CONN_RGU_BGF_ON_PWR_ACK_MASK) ==
+					 CONN_RGU_BGF_ON_PWR_ACK_MASK,
+					 500, 50000);
+	}
 	if (ret) {
 		dev_err(bdev->dev, "BGFSYS ON power ack timeout: %#010x\n", val);
 		goto err_release;
@@ -388,8 +535,8 @@ static int btmtksoc_bgfsys_power_on(struct btmtksoc *bdev)
 	}
 
 	/* Release conn2bt and bt2conn GALS sleep protection */
-	conn_clr(bdev, CONN_CFG_CONN2BT_SLP_CTL, CONN_GALS_SLP_RX_EN);
-	ret = readl_poll_timeout(bdev->conn_base + CONN_CFG_CONN2BT_SLP_STA,
+	conn_clr(bdev, d->gals_conn2bt_offs, CONN_GALS_SLP_RX_EN);
+	ret = readl_poll_timeout(bdev->conn_base + d->gals_conn2bt_offs + 4,
 				 val, !(val & CONN_GALS_SLP_RX_ACK),
 				 500, 50000);
 	if (ret) {
@@ -397,8 +544,8 @@ static int btmtksoc_bgfsys_power_on(struct btmtksoc *bdev)
 		goto err_release;
 	}
 
-	conn_clr(bdev, CONN_CFG_CONN2BT_SLP_CTL, CONN_GALS_SLP_TX_EN);
-	ret = readl_poll_timeout(bdev->conn_base + CONN_CFG_CONN2BT_SLP_STA,
+	conn_clr(bdev, d->gals_conn2bt_offs, CONN_GALS_SLP_TX_EN);
+	ret = readl_poll_timeout(bdev->conn_base + d->gals_conn2bt_offs + 4,
 				 val, !(val & CONN_GALS_SLP_TX_ACK),
 				 500, 50000);
 	if (ret) {
@@ -406,8 +553,8 @@ static int btmtksoc_bgfsys_power_on(struct btmtksoc *bdev)
 		goto err_release;
 	}
 
-	conn_clr(bdev, CONN_CFG_BT2CONN_SLP_CTL, CONN_GALS_SLP_RX_EN);
-	ret = readl_poll_timeout(bdev->conn_base + CONN_CFG_BT2CONN_SLP_STA,
+	conn_clr(bdev, d->gals_bt2conn_offs, CONN_GALS_SLP_RX_EN);
+	ret = readl_poll_timeout(bdev->conn_base + d->gals_bt2conn_offs + 4,
 				 val, !(val & CONN_GALS_SLP_RX_ACK),
 				 500, 50000);
 	if (ret) {
@@ -415,8 +562,8 @@ static int btmtksoc_bgfsys_power_on(struct btmtksoc *bdev)
 		goto err_release;
 	}
 
-	conn_clr(bdev, CONN_CFG_BT2CONN_SLP_CTL, CONN_GALS_SLP_TX_EN);
-	ret = readl_poll_timeout(bdev->conn_base + CONN_CFG_BT2CONN_SLP_STA,
+	conn_clr(bdev, d->gals_bt2conn_offs, CONN_GALS_SLP_TX_EN);
+	ret = readl_poll_timeout(bdev->conn_base + d->gals_bt2conn_offs + 4,
 				 val, !(val & CONN_GALS_SLP_TX_ACK),
 				 500, 50000);
 	if (ret) {
@@ -426,8 +573,8 @@ static int btmtksoc_bgfsys_power_on(struct btmtksoc *bdev)
 
 	usleep_range(400, 440);
 
-	val = readl(bdev->bgf_base + BGF_IP_VERSION);
-	if (val != BGF_IP_VERSION_MT6877) {
+	val = readl(bdev->bgf_base + d->bgf_ip_ver_offs);
+	if (val != d->bgf_ip_ver) {
 		dev_err(bdev->dev, "Unexpected BGFSYS IP version: %#010x\n",
 			val);
 		ret = -ENODEV;
@@ -439,20 +586,69 @@ static int btmtksoc_bgfsys_power_on(struct btmtksoc *bdev)
 	writel(val & ~BGF_MCCR_AHB_AUTO_DIS, bdev->bgf_base + BGF_MCCR);
 	writel(BGF_MCCR_AHB_STOP, bdev->bgf_base + BGF_MCCR_SET);
 
+	if (d->has_cmdbt_rdy) {
+		val = readl(bdev->bgf_base + BGF_MCUSYS_DLY_CHAIN_CTL);
+		val = (val & ~BGF_MCUSYS_DLY_CHAIN_MASK) |
+		      BGF_MCUSYS_DLY_CHAIN_VAL;
+		writel(val, bdev->bgf_base + BGF_MCUSYS_DLY_CHAIN_CTL);
+
+		val = readl(bdev->bgf_base + BGF_CKGEN0_HCLK_FRZ_WIN);
+		writel(val | BGF_CKGEN0_HCLK_FRZ_WIN_EN,
+		       bdev->bgf_base + BGF_CKGEN0_HCLK_FRZ_WIN);
+
+		conn_rmw(bdev, CONN_HOST_CR_HOSTCSR2BGF_ON_DBG_SEL,
+			 GENMASK(21, 0), 0x300001);
+
+		ret = readl_poll_timeout(bdev->conn_base +
+					 CONN_HOST_BGF_MONFLG_ON_OUT, val,
+					 val & CONN_HOST_BGF_CONNINFRA_RDY,
+					 500, 50000);
+		if (ret) {
+			dev_err(bdev->dev,
+				"BGFSYS conninfra cmdbt ready timeout: %#010x\n",
+				val);
+			goto err_release;
+		}
+	}
+
 	/* Clear pending FW-own interrupt status bits */
 	conn_wr(bdev, CONN_HOST_BGF_IRQ_STAT, CONN_HOST_BGF_IRQ_FW_OWN_CLR);
 	conn_wr(bdev, CONN_HOST_BGF_IRQ_STAT2, CONN_HOST_BGF_IRQ_FW_OWN_SET);
 
+	if (d->has_cmdbt_rdy)
+		conn_wr(bdev, CONN_BGF_CCIF4_PCCIF_ACK, 0xff);
+
+	if (d->has_cmdbt_rdy) {
+		void __iomem *ccif = ioremap(0x10001bf0, 0x10);
+
+		if (ccif) {
+			writel(GENMASK(31, 24), ccif);
+			iounmap(ccif);
+		}
+	}
+
 	/* Release BGFSYS N10 MCU from reset and wait for ROM idle */
 	conn_set(bdev, CONN_RGU_BGF_CPU_SW_RST, CONN_RGU_BGF_CPU_SW_RST_B);
+
+	if (d->has_cmdbt_rdy) {
+		conn_rmw(bdev, CONN_HOST_CR_HOSTCSR2BGF_ON_DBG_SEL,
+			 GENMASK(21, 0), 0);
+		conn_wr(bdev, CONN_BGF_DBG_MCU_PC_SEL,
+			CONN_BGF_DBG_MCU_PC_SEL_VAL);
+	}
 
 	ret = readl_poll_timeout(bdev->bgf_base + BGF_MCU_CFG_SW_DBG_CTL,
 				 val, val == BGF_MCU_ROM_IDLE, 5000, 500000);
 	if (ret) {
+		u32 mcu_pc = d->has_cmdbt_rdy ?
+			     conn_rr(bdev, CONN_BGF_DBG_MCU_PC_DATA) :
+			     conn_rr(bdev, CONN_HOST_BGF_MCU_PC);
+
 		dev_err(bdev->dev,
-			"BGFSYS ROM did not idle: dbg=%#010x pc=%#010x mb=%#010x\n",
-			val, conn_rr(bdev, CONN_HOST_BGF_MCU_PC),
-			conn_rr(bdev, CONN_HOST_BGF_MAILBOX_DBG));
+			"BGFSYS ROM did not idle: dbg=%#010x pc=%#010x mb=%#010x sw_irq=%#010x\n",
+			val, mcu_pc,
+			conn_rr(bdev, CONN_HOST_BGF_MAILBOX_DBG),
+			conn_rr(bdev, CONN_BGF_SW_IRQ_STATUS));
 		goto err_release;
 	}
 
@@ -467,6 +663,7 @@ err_release:
 
 static void btmtksoc_bgfsys_power_off(struct btmtksoc *bdev)
 {
+	const struct btmtksoc_soc_data *d = bdev->data;
 	u32 val, offs;
 	int ret;
 
@@ -474,20 +671,20 @@ static void btmtksoc_bgfsys_power_off(struct btmtksoc *bdev)
 		return;
 
 	/* Assert bt2conn and conn2bt GALS sleep protection */
-	conn_set(bdev, CONN_CFG_BT2CONN_SLP_CTL, CONN_GALS_SLP_TX_EN);
-	readl_poll_timeout(bdev->conn_base + CONN_CFG_BT2CONN_SLP_STA,
+	conn_set(bdev, d->gals_bt2conn_offs, CONN_GALS_SLP_TX_EN);
+	readl_poll_timeout(bdev->conn_base + d->gals_bt2conn_offs + 4,
 			   val, val & CONN_GALS_SLP_TX_ACK, 500, 50000);
 
-	conn_set(bdev, CONN_CFG_BT2CONN_SLP_CTL, CONN_GALS_SLP_RX_EN);
-	readl_poll_timeout(bdev->conn_base + CONN_CFG_BT2CONN_SLP_STA,
+	conn_set(bdev, d->gals_bt2conn_offs, CONN_GALS_SLP_RX_EN);
+	readl_poll_timeout(bdev->conn_base + d->gals_bt2conn_offs + 4,
 			   val, val & CONN_GALS_SLP_RX_ACK, 500, 50000);
 
-	conn_set(bdev, CONN_CFG_CONN2BT_SLP_CTL, CONN_GALS_SLP_TX_EN);
-	readl_poll_timeout(bdev->conn_base + CONN_CFG_CONN2BT_SLP_STA,
+	conn_set(bdev, d->gals_conn2bt_offs, CONN_GALS_SLP_TX_EN);
+	readl_poll_timeout(bdev->conn_base + d->gals_conn2bt_offs + 4,
 			   val, val & CONN_GALS_SLP_TX_ACK, 500, 50000);
 
-	conn_set(bdev, CONN_CFG_CONN2BT_SLP_CTL, CONN_GALS_SLP_RX_EN);
-	readl_poll_timeout(bdev->conn_base + CONN_CFG_CONN2BT_SLP_STA,
+	conn_set(bdev, d->gals_conn2bt_offs, CONN_GALS_SLP_RX_EN);
+	readl_poll_timeout(bdev->conn_base + d->gals_conn2bt_offs + 4,
 			   val, val & CONN_GALS_SLP_RX_ACK, 500, 50000);
 
 	conn_clr(bdev, CONN_CFG_BT_PWRCTLCR0, CONN_CFG_BT_FUNC_EN);
@@ -504,8 +701,8 @@ static void btmtksoc_bgfsys_power_off(struct btmtksoc *bdev)
 		conn_set(bdev, CONN_BGF_SW_IRQ_RESET, val);
 
 	/* Disable A-die top_ck_en_2 */
-	conn_clr(bdev, CONN_WT_SLP_TOP_CK_2, CONN_WT_SLP_TOP_CK_EN);
-	ret = readl_poll_timeout(bdev->conn_base + CONN_WT_SLP_TOP_CK_2,
+	conn_clr(bdev, d->wt_slp_top_ck_2_offs, CONN_WT_SLP_TOP_CK_EN);
+	ret = readl_poll_timeout(bdev->conn_base + d->wt_slp_top_ck_2_offs,
 				 val, !(val & CONN_WT_SLP_TOP_CK_BUSY),
 				 500, 50000);
 	if (ret)
@@ -517,18 +714,25 @@ static void btmtksoc_bgfsys_power_off(struct btmtksoc *bdev)
 	     offs += 4)
 		conn_wr(bdev, offs, BIT(0));
 
-	/* Clear any lingering BT EMI/infra clock requests */
-	conn_set(bdev, CONN_CFG_EMI_CTL_BT, CONN_CFG_EMI_CTL_BT_EMI_REQ);
-	conn_clr(bdev, CONN_CFG_EMI_CTL_BT, CONN_CFG_EMI_CTL_BT_EMI_REQ);
+	if (d->reset_sema_m1) {
+		conn_clr(bdev, CONN_RGU_ON_SEMA_M1_SW_RST,
+			 CONN_RGU_ON_SEMA_M1_SW_RST_B);
+		conn_set(bdev, CONN_RGU_ON_SEMA_M1_SW_RST,
+			 CONN_RGU_ON_SEMA_M1_SW_RST_B);
+	}
 
-	conn_set(bdev, CONN_CFG_EMI_CTL_BT, CONN_CFG_EMI_CTL_BT_SRCCLKENA);
-	conn_clr(bdev, CONN_CFG_EMI_CTL_BT,
+	/* Clear any lingering BT EMI/infra clock requests */
+	conn_set(bdev, d->emi_ctl_bt_offs, CONN_CFG_EMI_CTL_BT_EMI_REQ);
+	conn_clr(bdev, d->emi_ctl_bt_offs, CONN_CFG_EMI_CTL_BT_EMI_REQ);
+
+	conn_set(bdev, d->emi_ctl_bt_offs, CONN_CFG_EMI_CTL_BT_SRCCLKENA);
+	conn_clr(bdev, d->emi_ctl_bt_offs,
 		 CONN_CFG_EMI_CTL_BT_SRCCLKENA |
 		 CONN_CFG_EMI_CTL_BT_AP_BUS_REQ |
 		 CONN_CFG_EMI_CTL_BT_APSRC_REQ);
 
-	conn_set(bdev, CONN_CFG_EMI_CTL_BT, CONN_CFG_EMI_CTL_BT_INFRA_REQ);
-	conn_clr(bdev, CONN_CFG_EMI_CTL_BT, CONN_CFG_EMI_CTL_BT_INFRA_REQ);
+	conn_set(bdev, d->emi_ctl_bt_offs, CONN_CFG_EMI_CTL_BT_INFRA_REQ);
+	conn_clr(bdev, d->emi_ctl_bt_offs, CONN_CFG_EMI_CTL_BT_INFRA_REQ);
 
 	udelay(50);
 	btmtksoc_release_conninfra(bdev);
@@ -795,6 +999,162 @@ static irqreturn_t btmtksoc_wakeup_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void btmtksoc_beif_reset(struct btmtksoc *bdev)
+{
+	const struct btmtksoc_soc_data *d = bdev->data;
+	struct btmtksoc_beif_hdr __iomem *hdr = bdev->beif_base;
+	struct btmtksoc_beif_ctrl __iomem *host;
+	struct btmtksoc_beif_ctrl __iomem *fw;
+	u32 buf_size, h2c_offs, c2h_offs;
+	unsigned int i;
+
+	buf_size = (d->beif_emi_size - sizeof(*hdr) -
+		    (sizeof(*host) + BEIF_GUARD_SIZE) * 2) / 2;
+	h2c_offs = sizeof(*hdr) + 2 * sizeof(*host);
+	c2h_offs = h2c_offs + buf_size + BEIF_GUARD_SIZE;
+
+	bdev->beif_h2c_offs = h2c_offs;
+	bdev->beif_c2h_offs = c2h_offs;
+	bdev->beif_buf_size = buf_size;
+
+	writel(BEIF_HEADER_KEY, &hdr->key);
+	writel(BEIF_HEADER_VERSION, &hdr->version);
+	writel(sizeof(*hdr), &hdr->host_ctrl_offset);
+	writel(sizeof(*hdr) + sizeof(*host), &hdr->fw_ctrl_offset);
+	writel(h2c_offs, &hdr->h2c_buf_offset);
+	writel(buf_size, &hdr->h2c_buf_size);
+	writel(c2h_offs, &hdr->c2h_buf_offset);
+	writel(buf_size, &hdr->c2h_buf_size);
+
+	host = bdev->beif_base + sizeof(*hdr);
+	writel(0, &host->tx_push);
+	writel(0, &host->rx_pop);
+	writel(BEIF_GUARD_PATTERN, &host->guardp);
+	memset_io(bdev->beif_base + h2c_offs, 0, buf_size);
+	for (i = 0; i < BEIF_GUARD_SIZE / sizeof(u32); i++)
+		writel(BEIF_GUARD_PATTERN,
+		       bdev->beif_base + h2c_offs + buf_size + i * sizeof(u32));
+
+	fw = bdev->beif_base + sizeof(*hdr) + sizeof(*host);
+	writel(0, &fw->tx_push);
+	writel(0, &fw->rx_pop);
+	writel(BEIF_GUARD_PATTERN, &fw->guardp);
+	memset_io(bdev->beif_base + c2h_offs, 0, buf_size);
+	for (i = 0; i < BEIF_GUARD_SIZE / sizeof(u32); i++)
+		writel(BEIF_GUARD_PATTERN,
+		       bdev->beif_base + c2h_offs + buf_size + i * sizeof(u32));
+
+	wmb();
+}
+
+static bool btmtksoc_beif_is_idle(struct btmtksoc *bdev)
+{
+	struct btmtksoc_beif_ctrl __iomem *host =
+		bdev->beif_base + sizeof(struct btmtksoc_beif_hdr);
+	struct btmtksoc_beif_ctrl __iomem *fw = host + 1;
+
+	return readl(&host->tx_push) == readl(&fw->rx_pop) &&
+	       readl(&host->rx_pop) == readl(&fw->tx_push);
+}
+
+static int btmtksoc_beif_write(struct btmtksoc *bdev, const u8 *buf, size_t len)
+{
+	struct btmtksoc_beif_ctrl __iomem *host =
+		bdev->beif_base + sizeof(struct btmtksoc_beif_hdr);
+	struct btmtksoc_beif_ctrl __iomem *fw = host + 1;
+	u32 buf_size = bdev->beif_buf_size;
+	int retry;
+
+	for (retry = 0; retry < 100; retry++) {
+		u32 push, pop, space;
+
+		if (!READ_ONCE(bdev->running))
+			return -ESHUTDOWN;
+
+		push = readl(&host->tx_push);
+		pop = readl(&fw->rx_pop);
+		space = push >= pop ? (buf_size - (push - pop) - 1) :
+				      (pop - push - 1);
+
+		if (space >= len) {
+			u32 to_end = buf_size - push;
+
+			if (to_end >= len) {
+				memcpy_toio(bdev->beif_base +
+					    bdev->beif_h2c_offs + push,
+					    buf, len);
+				push = (push + len) % buf_size;
+			} else {
+				memcpy_toio(bdev->beif_base +
+					    bdev->beif_h2c_offs + push,
+					    buf, to_end);
+				memcpy_toio(bdev->beif_base +
+					    bdev->beif_h2c_offs,
+					    buf + to_end, len - to_end);
+				push = len - to_end;
+			}
+
+			wmb();
+			writel(push, &host->tx_push);
+			wmb();
+
+			if (!btmtksoc_wake_conninfra(bdev)) {
+				conn_wr(bdev, CONN_BGF_MCUCIRQ,
+					CONN_BGF_MCUCIRQ_BEIF_WAKE);
+				btmtksoc_release_conninfra(bdev);
+			}
+			return 0;
+		}
+
+		usleep_range(100, 150);
+	}
+
+	return -ETIMEDOUT;
+}
+
+static void btmtksoc_beif_rx(struct btmtksoc *bdev)
+{
+	struct btmtksoc_beif_ctrl __iomem *host =
+		bdev->beif_base + sizeof(struct btmtksoc_beif_hdr);
+	struct btmtksoc_beif_ctrl __iomem *fw = host + 1;
+	struct hci_dev *hdev = bdev->hdev;
+	u32 buf_size = bdev->beif_buf_size;
+	u8 buf[256];
+	u32 pop;
+
+	pop = readl(&host->rx_pop);
+	while (READ_ONCE(bdev->running)) {
+		u32 push = readl(&fw->tx_push);
+		u32 avail;
+
+		if (push == pop)
+			break;
+
+		rmb();
+		avail = push > pop ? (push - pop) : (buf_size - pop);
+		avail = min_t(u32, avail, sizeof(buf));
+
+		memcpy_fromio(buf, bdev->beif_base + bdev->beif_c2h_offs + pop,
+			      avail);
+		pop = (pop + avail) % buf_size;
+		writel(pop, &host->rx_pop);
+		wmb();
+
+		bdev->last_rx_jiffies = jiffies;
+		hdev->stat.byte_rx += avail;
+
+		bdev->rx_skb = h4_recv_skb(hdev, &bdev->h4_alignment,
+					   &bdev->h4_padding, bdev->rx_skb,
+					   buf, avail, btmtksoc_recv_pkts,
+					   ARRAY_SIZE(btmtksoc_recv_pkts));
+		if (IS_ERR(bdev->rx_skb)) {
+			bt_dev_err(hdev, "H:4 frame reassembly failed (%ld)",
+				   PTR_ERR(bdev->rx_skb));
+			bdev->rx_skb = NULL;
+		}
+	}
+}
+
 static irqreturn_t btmtksoc_sw_irq_thread(int irq, void *data)
 {
 	struct btmtksoc *bdev = data;
@@ -811,6 +1171,9 @@ static irqreturn_t btmtksoc_sw_irq_thread(int irq, void *data)
 		conn_set(bdev, CONN_BGF_SW_IRQ_RESET, status);
 
 	btmtksoc_release_conninfra(bdev);
+
+	if (bdev->data->use_beif && (status & CONN_BGF_SW_IRQ_FW2AP_NOTIFY))
+		btmtksoc_beif_rx(bdev);
 
 	if (status & (CONN_BGF_SW_IRQ_SUBSYS_RST | CONN_BGF_SW_IRQ_WHOLE_RST))
 		bt_dev_err(bdev->hdev, "BGFSYS firmware reset IRQ: %#010x",
@@ -832,10 +1195,12 @@ static void btmtksoc_tx_work(struct work_struct *work)
 	cancel_delayed_work(&bdev->sleep_work);
 
 	if (!bdev->drv_own) {
-		btmtksoc_disable_wakeup_irq_nosync(bdev);
+		if (!bdev->data->use_beif)
+			btmtksoc_disable_wakeup_irq_nosync(bdev);
 		ret = btmtksoc_drv_own(bdev);
 		if (ret) {
-			btmtksoc_enable_wakeup_irq(bdev);
+			if (!bdev->data->use_beif)
+				btmtksoc_enable_wakeup_irq(bdev);
 			return;
 		}
 		bdev->drv_own = true;
@@ -844,9 +1209,12 @@ static void btmtksoc_tx_work(struct work_struct *work)
 	while ((skb = skb_dequeue(&bdev->txq)) != NULL) {
 		u8 pkt_type = hci_skb_pkt_type(skb);
 
-		ret = btmtksoc_btif_write(bdev, skb->data, skb->len);
+		ret = bdev->data->use_beif ?
+		      btmtksoc_beif_write(bdev, skb->data, skb->len) :
+		      btmtksoc_btif_write(bdev, skb->data, skb->len);
 		if (ret) {
-			bt_dev_err(hdev, "BTIF write failed (%d)", ret);
+			bt_dev_err(hdev, "%s write failed (%d)",
+				   bdev->data->use_beif ? "BEIF" : "BTIF", ret);
 			hdev->stat.err_tx++;
 			kfree_skb(skb);
 			break;
@@ -894,12 +1262,17 @@ static void btmtksoc_sleep_work(struct work_struct *work)
 	}
 
 	for (i = 0; i < 5; i++) {
-		if (btmtksoc_btif_is_idle(bdev))
+		bool idle = bdev->data->use_beif ? btmtksoc_beif_is_idle(bdev) :
+						   btmtksoc_btif_is_idle(bdev);
+
+		if (idle)
 			break;
 		usleep_range(1000, 1100);
 	}
 
-	if (!btmtksoc_btif_is_idle(bdev) || !skb_queue_empty(&bdev->txq)) {
+	if (!(bdev->data->use_beif ? btmtksoc_beif_is_idle(bdev) :
+				     btmtksoc_btif_is_idle(bdev)) ||
+	    !skb_queue_empty(&bdev->txq)) {
 		mod_delayed_work(bdev->wq, &bdev->sleep_work,
 				 msecs_to_jiffies(BTMTKSOC_IDLE_SLEEP_MS));
 		return;
@@ -909,7 +1282,8 @@ static void btmtksoc_sleep_work(struct work_struct *work)
 		return;
 
 	bdev->drv_own = false;
-	btmtksoc_enable_wakeup_irq(bdev);
+	if (!bdev->data->use_beif)
+		btmtksoc_enable_wakeup_irq(bdev);
 }
 
 static int btmtksoc_wmt_cmd_sync(struct hci_dev *hdev, u8 op,
@@ -1029,9 +1403,10 @@ static void btmtksoc_cal_restore(struct btmtksoc *bdev)
 	if (btmtksoc_wake_conninfra(bdev))
 		return;
 
-	memcpy_toio(bdev->conn_base + CONN_SYSRAM_BASE + start_offs,
+	memcpy_toio(bdev->conn_base + bdev->data->sysram_base + start_offs,
 		    bdev->cal_data, bdev->cal_len);
-	conn_wr(bdev, CONN_SYSRAM_BASE + ready_offs, CONN_CAL_READY_PATTERN);
+	conn_wr(bdev, bdev->data->sysram_base + ready_offs,
+		CONN_CAL_READY_PATTERN);
 
 	btmtksoc_release_conninfra(bdev);
 }
@@ -1071,7 +1446,8 @@ static void btmtksoc_cal_backup(struct hci_dev *hdev)
 		return;
 	}
 
-	memcpy_fromio(buf, bdev->conn_base + CONN_SYSRAM_BASE + start_offs,
+	memcpy_fromio(buf,
+		      bdev->conn_base + bdev->data->sysram_base + start_offs,
 		      data_len);
 	btmtksoc_release_conninfra(bdev);
 
@@ -1086,6 +1462,7 @@ static void btmtksoc_cal_backup(struct hci_dev *hdev)
 static int btmtksoc_open(struct hci_dev *hdev)
 {
 	struct btmtksoc *bdev = hci_get_drvdata(hdev);
+	const struct btmtksoc_soc_data *d = bdev->data;
 	int ret;
 
 	ret = mtk_consys_power_on(bdev->consys, MTK_CONSYS_BT);
@@ -1094,49 +1471,63 @@ static int btmtksoc_open(struct hci_dev *hdev)
 		return ret;
 	}
 
-	ret = btmtksoc_load_emi_fw(bdev, bdev->mcu_fw);
-	if (ret)
-		goto err_consys;
+	if (!d->preloaded_fw) {
+		ret = btmtksoc_load_emi_fw(bdev, bdev->mcu_fw);
+		if (ret)
+			goto err_consys;
 
-	ret = btmtksoc_load_emi_fw(bdev, bdev->bt_fw);
-	if (ret)
-		goto err_consys;
+		ret = btmtksoc_load_emi_fw(bdev, bdev->bt_fw);
+		if (ret)
+			goto err_consys;
+	}
+
+	if (d->use_beif)
+		btmtksoc_beif_reset(bdev);
 
 	ret = btmtksoc_bgfsys_power_on(bdev);
 	if (ret)
 		goto err_bgfsys;
 
-	ret = clk_prepare_enable(bdev->btif_clk);
-	if (ret)
-		goto err_bgfsys;
-
-	kfifo_reset(&bdev->tx_fifo);
-	kfifo_reset(&bdev->rx_fifo);
-	bdev->tx_irq_en = false;
-	bdev->rx_overrun = 0;
 	bdev->h4_alignment = 1;
 	bdev->h4_padding = 0;
 	bdev->last_rx_jiffies = jiffies;
 	WRITE_ONCE(bdev->allow_sleep, false);
 	WRITE_ONCE(bdev->running, true);
 
-	btmtksoc_btif_hw_init(bdev);
-	enable_irq(bdev->btif_irq);
-	enable_irq(bdev->sw_irq);
+	if (d->use_beif) {
+		enable_irq(bdev->sw_irq);
+	} else {
+		ret = clk_prepare_enable(bdev->btif_clk);
+		if (ret) {
+			WRITE_ONCE(bdev->running, false);
+			goto err_bgfsys;
+		}
+
+		kfifo_reset(&bdev->tx_fifo);
+		kfifo_reset(&bdev->rx_fifo);
+		bdev->tx_irq_en = false;
+		bdev->rx_overrun = 0;
+
+		btmtksoc_btif_hw_init(bdev);
+		enable_irq(bdev->btif_irq);
+		enable_irq(bdev->sw_irq);
+	}
 
 	ret = btmtksoc_drv_own(bdev);
 	if (ret)
-		goto err_btif;
+		goto err_transport;
 
 	bdev->drv_own = true;
 	return 0;
 
-err_btif:
+err_transport:
 	WRITE_ONCE(bdev->running, false);
 	disable_irq(bdev->sw_irq);
-	disable_irq(bdev->btif_irq);
-	writel(0, bdev->btif_base + BTIF_IER);
-	clk_disable_unprepare(bdev->btif_clk);
+	if (!d->use_beif) {
+		disable_irq(bdev->btif_irq);
+		writel(0, bdev->btif_base + BTIF_IER);
+		clk_disable_unprepare(bdev->btif_clk);
+	}
 err_bgfsys:
 	btmtksoc_bgfsys_power_off(bdev);
 err_consys:
@@ -1157,9 +1548,15 @@ static int btmtksoc_setup(struct hci_dev *hdev)
 
 	btmtksoc_cal_backup(hdev);
 
-	WRITE_ONCE(bdev->allow_sleep, true);
-	mod_delayed_work(bdev->wq, &bdev->sleep_work,
-			 msecs_to_jiffies(BTMTKSOC_IDLE_SLEEP_MS));
+	/*
+	 * BEIF transports keep driver ownership active while powered on, as
+	 * MediaTek's vendor driver does (psm.force_on = TRUE with SUPPORT_BEIF).
+	 */
+	if (!bdev->data->use_beif) {
+		WRITE_ONCE(bdev->allow_sleep, true);
+		mod_delayed_work(bdev->wq, &bdev->sleep_work,
+				 msecs_to_jiffies(BTMTKSOC_IDLE_SLEEP_MS));
+	}
 
 	return 0;
 }
@@ -1182,14 +1579,17 @@ static int btmtksoc_close(struct hci_dev *hdev)
 	WRITE_ONCE(bdev->running, false);
 	wake_up_all(&bdev->tx_waitq);
 
-	btmtksoc_disable_wakeup_irq(bdev);
+	if (!bdev->data->use_beif)
+		btmtksoc_disable_wakeup_irq(bdev);
 	cancel_delayed_work_sync(&bdev->sleep_work);
 	cancel_work_sync(&bdev->tx_work);
 
 	disable_irq(bdev->sw_irq);
-	disable_irq(bdev->btif_irq);
-	writel(0, bdev->btif_base + BTIF_IER);
-	clk_disable_unprepare(bdev->btif_clk);
+	if (!bdev->data->use_beif) {
+		disable_irq(bdev->btif_irq);
+		writel(0, bdev->btif_base + BTIF_IER);
+		clk_disable_unprepare(bdev->btif_clk);
+	}
 
 	skb_queue_purge(&bdev->txq);
 	kfree_skb(bdev->rx_skb);
@@ -1197,7 +1597,10 @@ static int btmtksoc_close(struct hci_dev *hdev)
 	kfree_skb(bdev->evt_skb);
 	bdev->evt_skb = NULL;
 
-	bdev->drv_own = false;
+	if (bdev->drv_own) {
+		btmtksoc_fw_own(bdev);
+		bdev->drv_own = false;
+	}
 
 	btmtksoc_bgfsys_power_off(bdev);
 	mtk_consys_power_off(bdev->consys, MTK_CONSYS_BT);
@@ -1236,17 +1639,26 @@ static void btmtksoc_clk_put(void *data)
 static int btmtksoc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const struct btmtksoc_soc_data *d;
 	struct device_node *btif_np;
 	struct resource *res, btif_res;
 	struct btmtksoc *bdev;
 	struct hci_dev *hdev;
 	int ret;
 
+	d = of_device_get_match_data(dev);
+	if (!d)
+		return -EINVAL;
+
 	bdev = devm_kzalloc(dev, sizeof(*bdev), GFP_KERNEL);
 	if (!bdev)
 		return -ENOMEM;
 
 	bdev->dev = dev;
+	bdev->data = d;
+	ret = devm_mutex_init(dev, &bdev->conninfra_lock);
+	if (ret)
+		return ret;
 	spin_lock_init(&bdev->btif_lock);
 	init_waitqueue_head(&bdev->tx_waitq);
 	skb_queue_head_init(&bdev->txq);
@@ -1260,19 +1672,21 @@ static int btmtksoc_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(bdev->consys),
 				     "Cannot get parent mtk-consys\n");
 
-	ret = of_property_read_string(dev->of_node,
-				      "mediatek,mcu-firmware-name",
-				      &bdev->mcu_fw);
-	if (ret)
-		return dev_err_probe(dev, ret,
-				     "Missing mediatek,mcu-firmware-name\n");
+	if (!d->preloaded_fw) {
+		ret = of_property_read_string(dev->of_node,
+					      "mediatek,mcu-firmware-name",
+					      &bdev->mcu_fw);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "Missing mediatek,mcu-firmware-name\n");
 
-	ret = of_property_read_string(dev->of_node,
-				      "mediatek,bt-firmware-name",
-				      &bdev->bt_fw);
-	if (ret)
-		return dev_err_probe(dev, ret,
-				     "Missing mediatek,bt-firmware-name\n");
+		ret = of_property_read_string(dev->of_node,
+					      "mediatek,bt-firmware-name",
+					      &bdev->bt_fw);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "Missing mediatek,bt-firmware-name\n");
+	}
 
 	bdev->bgf_base = devm_platform_ioremap_resource_byname(pdev, "bgfsys");
 	if (IS_ERR(bdev->bgf_base))
@@ -1290,61 +1704,76 @@ static int btmtksoc_probe(struct platform_device *pdev)
 	if (!bdev->conn_base)
 		return -ENOMEM;
 
-	bdev->wakeup_irq = platform_get_irq_byname(pdev, "wakeup");
-	if (bdev->wakeup_irq < 0)
-		return bdev->wakeup_irq;
-
 	bdev->sw_irq = platform_get_irq_byname(pdev, "sw");
 	if (bdev->sw_irq < 0)
 		return bdev->sw_irq;
 
-	btif_np = of_parse_phandle(dev->of_node, "mediatek,btif", 0);
-	if (!btif_np)
-		return dev_err_probe(dev, -ENODEV, "Missing mediatek,btif\n");
+	if (d->use_beif) {
+		bdev->beif_base = mtk_consys_emi_iomem(bdev->consys,
+						       d->beif_emi_offs,
+						       d->beif_emi_size);
+		if (IS_ERR(bdev->beif_base))
+			return dev_err_probe(dev, PTR_ERR(bdev->beif_base),
+					     "Cannot map BEIF EMI ring\n");
+	} else {
+		bdev->wakeup_irq = platform_get_irq_byname(pdev, "wakeup");
+		if (bdev->wakeup_irq < 0)
+			return bdev->wakeup_irq;
 
-	ret = of_address_to_resource(btif_np, 0, &btif_res);
-	if (ret) {
+		btif_np = of_parse_phandle(dev->of_node, "mediatek,btif", 0);
+		if (!btif_np)
+			return dev_err_probe(dev, -ENODEV,
+					     "Missing mediatek,btif\n");
+
+		ret = of_address_to_resource(btif_np, 0, &btif_res);
+		if (ret) {
+			of_node_put(btif_np);
+			return ret;
+		}
+
+		bdev->btif_base = devm_ioremap_resource(dev, &btif_res);
+		if (IS_ERR(bdev->btif_base)) {
+			of_node_put(btif_np);
+			return PTR_ERR(bdev->btif_base);
+		}
+
+		bdev->btif_irq = of_irq_get(btif_np, 0);
+		if (bdev->btif_irq <= 0) {
+			of_node_put(btif_np);
+			return bdev->btif_irq ?: -ENODEV;
+		}
+
+		bdev->btif_clk = of_clk_get_by_name(btif_np, "btif");
 		of_node_put(btif_np);
-		return ret;
+		if (IS_ERR(bdev->btif_clk))
+			return dev_err_probe(dev, PTR_ERR(bdev->btif_clk),
+					     "Cannot get BTIF clock\n");
+
+		ret = devm_add_action_or_reset(dev, btmtksoc_clk_put,
+					       bdev->btif_clk);
+		if (ret)
+			return ret;
 	}
-
-	bdev->btif_base = devm_ioremap_resource(dev, &btif_res);
-	if (IS_ERR(bdev->btif_base)) {
-		of_node_put(btif_np);
-		return PTR_ERR(bdev->btif_base);
-	}
-
-	bdev->btif_irq = of_irq_get(btif_np, 0);
-	if (bdev->btif_irq <= 0) {
-		of_node_put(btif_np);
-		return bdev->btif_irq ?: -ENODEV;
-	}
-
-	bdev->btif_clk = of_clk_get_by_name(btif_np, "btif");
-	of_node_put(btif_np);
-	if (IS_ERR(bdev->btif_clk))
-		return dev_err_probe(dev, PTR_ERR(bdev->btif_clk),
-				     "Cannot get BTIF clock\n");
-
-	ret = devm_add_action_or_reset(dev, btmtksoc_clk_put, bdev->btif_clk);
-	if (ret)
-		return ret;
 
 	bdev->wq = alloc_ordered_workqueue("btmtksoc", 0);
 	if (!bdev->wq)
 		return -ENOMEM;
 
-	ret = devm_request_threaded_irq(dev, bdev->btif_irq,
-					btmtksoc_btif_irq,
-					btmtksoc_btif_irq_thread,
-					IRQF_NO_AUTOEN, "btmtksoc-btif", bdev);
-	if (ret)
-		goto err_wq;
+	if (!d->use_beif) {
+		ret = devm_request_threaded_irq(dev, bdev->btif_irq,
+						btmtksoc_btif_irq,
+						btmtksoc_btif_irq_thread,
+						IRQF_NO_AUTOEN, "btmtksoc-btif",
+						bdev);
+		if (ret)
+			goto err_wq;
 
-	ret = devm_request_irq(dev, bdev->wakeup_irq, btmtksoc_wakeup_irq,
-			       IRQF_NO_AUTOEN, "btmtksoc-wakeup", bdev);
-	if (ret)
-		goto err_wq;
+		ret = devm_request_irq(dev, bdev->wakeup_irq,
+				       btmtksoc_wakeup_irq, IRQF_NO_AUTOEN,
+				       "btmtksoc-wakeup", bdev);
+		if (ret)
+			goto err_wq;
+	}
 
 	ret = devm_request_threaded_irq(dev, bdev->sw_irq, NULL,
 					btmtksoc_sw_irq_thread,
@@ -1400,8 +1829,41 @@ static void btmtksoc_remove(struct platform_device *pdev)
 	kfree(bdev->cal_data);
 }
 
+static const struct btmtksoc_soc_data mt6877_bt_data = {
+	.conn_cfg_ver_offs = CONN_CFG_VERSION_MT6877_OFFS,
+	.conn_cfg_ver = CONN_CFG_VERSION_MT6877,
+	.gals_conn2bt_offs = CONN_CFG_CONN2BT_SLP_MT6877,
+	.gals_bt2conn_offs = CONN_CFG_BT2CONN_SLP_MT6877,
+	.wt_slp_top_ck_2_offs = CONN_WT_SLP_TOP_CK_2_MT6877,
+	.emi_ctl_bt_offs = CONN_CFG_EMI_CTL_BT_MT6877,
+	.sysram_base = CONN_SYSRAM_BASE_MT6877,
+	.bgf_ip_ver_offs = BGF_IP_VERSION_MT6877_OFFS,
+	.bgf_ip_ver = BGF_IP_VERSION_MT6877,
+};
+
+static const struct btmtksoc_soc_data mt6897_bt_data = {
+	.conn_cfg_ver_offs = CONN_CFG_VERSION_MT6897_OFFS,
+	.conn_cfg_ver = CONN_CFG_VERSION_MT6897,
+	.gals_conn2bt_offs = CONN_CFG_CONN2BT_SLP_MT6897,
+	.gals_bt2conn_offs = CONN_CFG_BT2CONN_SLP_MT6897,
+	.wt_slp_top_ck_2_offs = CONN_WT_SLP_TOP_CK_2_MT6897,
+	.emi_ctl_bt_offs = CONN_CFG_EMI_CTL_BT_MT6897,
+	.sysram_base = CONN_SYSRAM_BASE_MT6897,
+	.bgf_ip_ver_offs = BGF_IP_VERSION_MT6897_OFFS,
+	.bgf_ip_ver = BGF_IP_VERSION_MT6897,
+	.beif_emi_offs = BEIF_EMI_OFFSET_MT6897,
+	.beif_emi_size = BEIF_EMI_SIZE_MT6897,
+	.use_beif = true,
+	.preloaded_fw = true,
+	.check_conninfra_rdy = true,
+	.use_iso_pwr_ack = true,
+	.has_cmdbt_rdy = true,
+	.reset_sema_m1 = true,
+};
+
 static const struct of_device_id btmtksoc_of_match[] = {
-	{ .compatible = "mediatek,mt6877-bt" },
+	{ .compatible = "mediatek,mt6877-bt", .data = &mt6877_bt_data },
+	{ .compatible = "mediatek,mt6897-bt", .data = &mt6897_bt_data },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, btmtksoc_of_match);

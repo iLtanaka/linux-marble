@@ -196,6 +196,8 @@ struct msm_dsi_host {
 	 * before the boot framebuffer lets go of them to the first power-on.
 	 */
 	bool boot_stream;
+	/* The display controller that feeds it, held with it. */
+	struct device *boot_kms;
 	bool enabled;
 	bool in_rx;
 	/*
@@ -701,6 +703,28 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 		pclk_bpp = mult_frac(pclk_rate, bpp, 8 * lanes);
 
 	return pclk_bpp;
+}
+
+unsigned long dsi_cmd_pixel_rate(struct mipi_dsi_host *host, bool is_bonded_dsi,
+				 const struct drm_display_mode *mode)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	unsigned long byte_clk = dsi_byte_clk_get_rate(host, is_bonded_dsi, mode);
+	u64 bits_per_sec;
+	u32 bpp;
+
+	bits_per_sec = (u64)byte_clk * msm_host->lanes *
+		       (msm_host->cphy_mode ? 16 : 8);
+
+	if (msm_host->dsc) {
+		if (!msm_host->dsc->bits_per_pixel)
+			return 0;
+
+		return div_u64(bits_per_sec << 4, msm_host->dsc->bits_per_pixel);
+	}
+
+	bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
+	return bpp ? div_u64(bits_per_sec, bpp) : 0;
 }
 
 static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
@@ -2260,8 +2284,14 @@ int msm_dsi_host_modeset_init(struct mipi_dsi_host *host,
  * clocks, which until now only the boot framebuffer holds: the host takes
  * them, and its power, until its first power-on, which takes the stream over
  * or restarts the link.
+ *
+ * The display controller stays resumed for as long. It carries the votes for
+ * the voltage and the bandwidth the stream needs, while MDSS, which the host
+ * keeps on, leaves the MDP clock at the bootloader's rate. Suspended before
+ * the first modeset, which comes when userspace draws, the controller read
+ * the splash undervolted, lost address bits and hung on the SMMU fault.
  */
-void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host)
+void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host, struct device *kms)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	struct device *dev = &msm_host->pdev->dev;
@@ -2274,6 +2304,9 @@ void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host)
 	if ((ctrl & DSI_CTRL_ENABLE) && (ctrl & DSI_CTRL_VID_MODE_EN) &&
 	    !msm_host->cfg_hnd->ops->link_clk_enable(msm_host)) {
 		msm_host->boot_stream = true;
+		/* Its runtime PM starts later, when it is initialized. */
+		pm_runtime_get_noresume(kms);
+		msm_host->boot_kms = kms;
 		return;
 	}
 
@@ -2290,6 +2323,8 @@ void msm_dsi_host_drop_boot_stream(struct mipi_dsi_host *host)
 	msm_host->boot_stream = false;
 	msm_host->cfg_hnd->ops->link_clk_disable(msm_host);
 	pm_runtime_put(&msm_host->pdev->dev);
+	pm_runtime_put(msm_host->boot_kms);
+	msm_host->boot_kms = NULL;
 }
 
 /*
@@ -2966,6 +3001,12 @@ void msm_dsi_host_refresh_done(struct mipi_dsi_host *host)
 	if (!msm_host->timing_db || !msm_host->power_on)
 		return;
 
+	/*
+	 * The interface took the timing at its fetch start; the link takes it
+	 * at the frame boundary after. Downstream waits the fetch time, at
+	 * most 2 ms, before it turns double buffering off.
+	 */
+	usleep_range(2000, 2100);
 	dsi_write(msm_host, REG_DSI_TIMING_DB_MODE, 0);
 	msm_host->timing_db = false;
 }

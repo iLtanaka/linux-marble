@@ -8,8 +8,11 @@
 #include <sound/soc.h>
 #include "sdw.h"
 
-static bool qcom_snd_is_sdw_dai(int id)
+static bool qcom_snd_is_sdw_dai(struct snd_soc_pcm_runtime *rtd, int id)
 {
+	struct snd_soc_dai *codec_dai;
+	int i;
+
 	switch (id) {
 	case WSA_CODEC_DMA_RX_0:
 	case WSA_CODEC_DMA_TX_0:
@@ -32,6 +35,20 @@ static bool qcom_snd_is_sdw_dai(int id)
 	case RX_CODEC_DMA_RX_7:
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
 		return true;
+	case VA_CODEC_DMA_TX_0:
+	case VA_CODEC_DMA_TX_1:
+	case VA_CODEC_DMA_TX_2:
+		/*
+		 * VA links may connect only to DMICs on lpass-va-macro without
+		 * any SoundWire codec; treat as SDW only when a codec DAI on
+		 * the link actually implements set_stream().
+		 */
+		for_each_rtd_codec_dais(rtd, i, codec_dai) {
+			if (codec_dai->driver->ops &&
+			    codec_dai->driver->ops->set_stream)
+				return true;
+		}
+		return false;
 	default:
 		break;
 	}
@@ -71,7 +88,7 @@ int qcom_snd_sdw_startup(struct snd_pcm_substream *substream)
 	u32 rx_ch_cnt = 0, tx_ch_cnt = 0;
 	int ret, i, j;
 
-	if (!qcom_snd_is_sdw_dai(cpu_dai->id))
+	if (!qcom_snd_is_sdw_dai(rtd, cpu_dai->id))
 		return 0;
 
 	/* A failed second open must not replace a live codec's stream. */
@@ -110,6 +127,9 @@ int qcom_snd_sdw_startup(struct snd_pcm_substream *substream)
 	switch (cpu_dai->id) {
 	case RX_CODEC_DMA_RX_0:
 	case TX_CODEC_DMA_TX_3:
+	case VA_CODEC_DMA_TX_0:
+	case VA_CODEC_DMA_TX_1:
+	case VA_CODEC_DMA_TX_2:
 		if (tx_ch_cnt || rx_ch_cnt) {
 			for_each_rtd_codec_dais(rtd, j, codec_dai) {
 				ret = snd_soc_dai_set_channel_map(codec_dai,
@@ -146,7 +166,7 @@ int qcom_snd_sdw_prepare(struct snd_pcm_substream *substream,
 	int ret;
 
 
-	if (!qcom_snd_is_sdw_dai(cpu_dai->id))
+	if (!qcom_snd_is_sdw_dai(rtd, cpu_dai->id))
 		return 0;
 
 	sruntime = qcom_snd_sdw_get_stream(substream);
@@ -187,7 +207,7 @@ struct sdw_stream_runtime *qcom_snd_sdw_get_stream(struct snd_pcm_substream *sub
 	struct sdw_stream_runtime *sruntime;
 	int i;
 
-	if (!qcom_snd_is_sdw_dai(cpu_dai->id))
+	if (!qcom_snd_is_sdw_dai(rtd, cpu_dai->id))
 		return NULL;
 
 	for_each_rtd_codec_dais(rtd, i, codec_dai) {
@@ -206,7 +226,7 @@ void qcom_snd_sdw_shutdown(struct snd_pcm_substream *substream)
 	struct snd_soc_dai *codec_dai;
 	int i;
 
-	if (!qcom_snd_is_sdw_dai(snd_soc_rtd_to_cpu(rtd, 0)->id))
+	if (!qcom_snd_is_sdw_dai(rtd, snd_soc_rtd_to_cpu(rtd, 0)->id))
 		return;
 	for_each_rtd_codec_dais(rtd, i, codec_dai) {
 		if (codec_dai->driver->ops && codec_dai->driver->ops->set_stream)
@@ -222,7 +242,7 @@ int qcom_snd_sdw_hw_free(struct snd_pcm_substream *substream, bool *stream_prepa
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct sdw_stream_runtime *sruntime;
 
-	if (!qcom_snd_is_sdw_dai(cpu_dai->id))
+	if (!qcom_snd_is_sdw_dai(rtd, cpu_dai->id))
 		return 0;
 
 	sruntime = qcom_snd_sdw_get_stream(substream);

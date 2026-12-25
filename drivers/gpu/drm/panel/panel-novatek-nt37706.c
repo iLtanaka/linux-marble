@@ -5,8 +5,12 @@
  * component.
  *
  * The initialisation sequence is the vendor's "v3" table for this panel.
- * Its AOD and command-mode blocks are kept: the panel was validated with
- * them, and they only take effect once the panel enters those modes.
+ * Stock switches the link to command mode for its always-on display, which
+ * is DCS idle mode. Video mode needs no switch: in idle mode the panel
+ * stores the incoming frames in its own memory and shows them from there,
+ * so the last one stays lit once the host stops, within the always-on
+ * window (0x8d) and dark outside it. The vendor's window covers the top
+ * 1500 rows; the whole screen shows bands.
  */
 
 #include <linux/backlight.h>
@@ -17,6 +21,7 @@
 #include <linux/kref.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -42,9 +47,10 @@
  * ambient_brightness, as stock's command mode switch does, instead of
  * turning it off: it keeps showing the last frame from its own memory while
  * the host powers down, and an unblank keeps idle mode, since the host only
- * woke to draw a new frame. Clearing it leaves idle mode, at once on a lit
- * panel or else at the next unblank. The backlight writes nothing while
- * ambient blanks or idle mode holds, so the switch shows no dark frame.
+ * woke to draw a new frame; the touchscreen stays in its screen-off state
+ * meanwhile. Clearing it leaves idle mode, at once on a lit panel or else at
+ * the next unblank. The backlight writes nothing while ambient blanks or
+ * idle mode holds, so the switch shows no dark frame.
  */
 static bool ambient;
 static int nt37706_set_ambient(const char *val, const struct kernel_param *kp);
@@ -59,6 +65,20 @@ static uint ambient_brightness = 0x0554;
 module_param(ambient_brightness, uint, 0644);
 MODULE_PARM_DESC(ambient_brightness, "Idle mode brightness code (stock 0x0554)");
 
+/*
+ * Idle mode takes effect at a frame boundary and then fills the panel's
+ * memory from the frames that follow: the host keeps sending them this
+ * long before it stops, or the panel may be left with nothing to show.
+ */
+static uint idle_settle_ms = 150;
+module_param(idle_settle_ms, uint, 0644);
+MODULE_PARM_DESC(idle_settle_ms, "Frames kept coming after idle mode on, in ms");
+
+/* First column, first row, last column, last row; sent at each idle entry. */
+static uint aod_window[4] = { 0, 0, 1219, 1499 };
+module_param_array(aod_window, uint, NULL, 0644);
+MODULE_PARM_DESC(aod_window, "Always-on window: x0,y0,x1,y1 (vendor 0,0,1219,1499)");
+
 struct nt37706_fp;
 
 struct novatek_nt37706 {
@@ -71,8 +91,13 @@ struct novatek_nt37706 {
 	struct regulator *vddio;
 	struct regulator *vdd;
 	struct regulator *vci;
-	/* The rate code the panel runs; it outlives a retained blank. */
-	u8 rate;
+	/* Guards the state below against the ambient parameter. */
+	struct mutex lock;
+	/*
+	 * The rate code the panel runs, which outlives a retained blank, and
+	 * the host's mode's, sent once the panel leaves idle mode.
+	 */
+	u8 rate, want;
 	/* Kept powered through a blank; lit (enable to disable); idle mode. */
 	bool retained, enabled, idle;
 };
@@ -96,8 +121,15 @@ static int nt37706_idle_on(struct novatek_nt37706 *ctx)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	u16 level = min_t(uint, ambient_brightness, NT37706_BRIGHTNESS_MAX);
 	u8 set_level[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, level >> 8, level & 0xff };
+	u16 x0 = READ_ONCE(aod_window[0]), y0 = READ_ONCE(aod_window[1]);
+	u16 x1 = min_t(uint, READ_ONCE(aod_window[2]), 1220 - 1);
+	u16 y1 = min_t(uint, READ_ONCE(aod_window[3]), 2712 - 1);
+	u8 window[] = { 0x8d, x0 >> 8, x0 & 0xff, x1 >> 8, x1 & 0xff,
+			y0 >> 8, y0 & 0xff, y1 >> 8, y1 & 0xff };
 
 	mutex_lock(&ctx->fp->lock);
+	if (x0 <= x1 && y0 <= y1)
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, window, sizeof(window));
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x04);
 	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, set_level, sizeof(set_level));
 	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, (u8[]){ MIPI_DCS_ENTER_IDLE_MODE }, 1);
@@ -122,6 +154,38 @@ static int nt37706_idle_off(struct novatek_nt37706 *ctx)
 	return dsi_ctx.accum_err;
 }
 
+/*
+ * The host's rate, once the panel is out of idle mode: idle mode scans at
+ * the rate the panel entered it with, and a rate sent meanwhile waits.
+ */
+static void nt37706_follow_rate(struct novatek_nt37706 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	if (ctx->idle || ctx->want == ctx->rate)
+		return;
+
+	mutex_lock(&ctx->fp->lock);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, (u8[]){ 0x2f, ctx->want }, 2);
+	mutex_unlock(&ctx->fp->lock);
+	if (!dsi_ctx.accum_err)
+		ctx->rate = ctx->want;
+}
+
+/* Leaves idle mode on a panel that stays initialized. Under ctx->lock. */
+static int nt37706_leave_idle(struct novatek_nt37706 *ctx)
+{
+	int ret = nt37706_idle_off(ctx);
+
+	if (ret) {
+		dev_err(&ctx->dsi->dev, "failed to leave idle mode: %d\n", ret);
+		return ret;
+	}
+	ctx->idle = false;
+	nt37706_follow_rate(ctx);
+	return 0;
+}
+
 static int nt37706_set_ambient(const char *val, const struct kernel_param *kp)
 {
 	struct novatek_nt37706 *ctx = READ_ONCE(nt37706_panel);
@@ -132,14 +196,17 @@ static int nt37706_set_ambient(const char *val, const struct kernel_param *kp)
 	if (ret)
 		return ret;
 	WRITE_ONCE(ambient, on);
-	if (on || !ctx || !ctx->enabled || !ctx->idle)
+	if (on || !ctx)
 		return 0;
 
-	ret = nt37706_idle_off(ctx);
-	if (ret)
-		return ret;
-	ctx->idle = false;
-	return 0;
+	mutex_lock(&ctx->lock);
+	if (ctx->enabled && ctx->idle)
+		ret = nt37706_leave_idle(ctx);
+	mutex_unlock(&ctx->lock);
+
+	/* Lit in normal mode, or dark: touch goes back to its own state. */
+	drm_panel_wake_followers(&ctx->panel);
+	return ret;
 }
 
 static int novatek_nt37706_power_on(struct novatek_nt37706 *ctx)
@@ -344,24 +411,26 @@ static int novatek_nt37706_prepare(struct drm_panel *panel)
 	struct novatek_nt37706 *ctx = to_novatek_nt37706(panel);
 	struct device *dev = &ctx->dsi->dev;
 	struct drm_dsc_picture_parameter_set pps;
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	u8 rate = novatek_nt37706_rate(ctx);
 	int ret;
 
+	mutex_lock(&ctx->lock);
+	ctx->want = rate;
+
 	/* Still initialized: only a new refresh rate goes out. */
 	if (ctx->retained) {
-		if (rate != ctx->rate) {
-			mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, (u8[]){ 0x2f, rate }, 2);
-			if (!dsi_ctx.accum_err)
-				ctx->rate = rate;
-		}
+		nt37706_follow_rate(ctx);
+		/* Only a redraw of the always-on picture: touch stays as it is. */
+		panel->followers_suppressed = ctx->idle && READ_ONCE(ambient);
 		nt37706_fp_panel(ctx->fp, true);
+		mutex_unlock(&ctx->lock);
 		return 0;
 	}
 
+	panel->followers_suppressed = false;
 	ret = novatek_nt37706_power_on(ctx);
 	if (ret)
-		return ret;
+		goto unlock;
 
 	/* The vendor sends everything until display-on in low-power mode. */
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
@@ -384,32 +453,31 @@ static int novatek_nt37706_prepare(struct drm_panel *panel)
 	ctx->rate = rate;
 	ctx->idle = false;
 	nt37706_fp_panel(ctx->fp, true);
+	mutex_unlock(&ctx->lock);
 	return 0;
 
 err:
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	novatek_nt37706_power_off(ctx);
+unlock:
+	mutex_unlock(&ctx->lock);
 	return ret;
 }
 
 static int novatek_nt37706_enable(struct drm_panel *panel)
 {
 	struct novatek_nt37706 *ctx = to_novatek_nt37706(panel);
-	int ret;
 
+	mutex_lock(&ctx->lock);
 	/* While ambient stays set the host only woke to draw. */
 	if (ctx->retained) {
 		ctx->retained = false;
-		if (ctx->idle && !READ_ONCE(ambient)) {
-			ret = nt37706_idle_off(ctx);
-			if (ret)
-				dev_err(&ctx->dsi->dev, "failed to leave idle mode: %d\n", ret);
-			else
-				ctx->idle = false;
-		}
+		if (ctx->idle && !READ_ONCE(ambient))
+			nt37706_leave_idle(ctx);
 	}
-
 	ctx->enabled = true;
+	panel->followers_suppressed = ctx->idle && READ_ONCE(ambient);
+	mutex_unlock(&ctx->lock);
 	return 0;
 }
 
@@ -418,19 +486,28 @@ static int novatek_nt37706_disable(struct drm_panel *panel)
 	struct novatek_nt37706 *ctx = to_novatek_nt37706(panel);
 	int ret;
 
+	mutex_lock(&ctx->lock);
 	ctx->enabled = false;
-	if (!READ_ONCE(ambient))
-		return 0;
+	/* Shutting down turns the panel off. */
+	if (!READ_ONCE(ambient) || system_state > SYSTEM_RUNNING)
+		goto unlock;
 
 	if (!ctx->idle) {
 		ret = nt37706_idle_on(ctx);
 		if (ret) {
 			dev_err(&ctx->dsi->dev, "failed to enter idle mode: %d\n", ret);
-			return 0;
+			goto unlock;
 		}
 		ctx->idle = true;
+		/* The encoder stops the video only after this returns. */
+		msleep(READ_ONCE(idle_settle_ms));
+		dev_info(&ctx->dsi->dev, "blank into idle mode at 0x%04x, window %u,%u-%u,%u\n",
+			 min_t(uint, ambient_brightness, NT37706_BRIGHTNESS_MAX),
+			 aod_window[0], aod_window[1], aod_window[2], aod_window[3]);
 	}
 	ctx->retained = true;
+unlock:
+	mutex_unlock(&ctx->lock);
 	return 0;
 }
 
@@ -558,6 +635,10 @@ static int novatek_nt37706_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "failed to get reset-gpios\n");
+
+	ret = devm_mutex_init(dev, &ctx->lock);
+	if (ret)
+		return ret;
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
 /* Copyright (C) 2023-2024 Linaro Ltd. */
+/* Copyright (C) 2026 Nazar Kompanets <xlie7669@gmail.com> */
+/* Copyright (C) 2026 Esteban Urrutia <esteuwu@proton.me> */
 
 /*
  * IPA v5.1 (SM8450/SM8475). Endpoint IDs, resource limits and IMEM come from

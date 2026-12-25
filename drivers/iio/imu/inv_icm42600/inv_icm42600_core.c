@@ -142,6 +142,11 @@ static const struct inv_icm42600_conf inv_icm42686_default_conf = {
 };
 
 static const struct inv_icm42600_hw inv_icm42600_hw[INV_CHIP_NB] = {
+	[INV_CHIP_ICM40607] = {
+		.whoami = INV_ICM42600_WHOAMI_ICM40607,
+		.name = "icm40607",
+		.conf = &inv_icm42600_default_conf,
+	},
 	[INV_CHIP_ICM42600] = {
 		.whoami = INV_ICM42600_WHOAMI_ICM42600,
 		.name = "icm42600",
@@ -729,16 +734,19 @@ int inv_icm42600_core_probe(struct regmap *regmap, int chip,
 
 	/* get INT1 only supported interrupt or fallback to first interrupt */
 	irq = fwnode_irq_get_byname(fwnode, "INT1");
-	if (irq < 0 && irq != -EPROBE_DEFER) {
-		dev_info(dev, "no INT1 interrupt defined, fallback to first interrupt\n");
+	if (irq < 0 && irq != -EPROBE_DEFER)
 		irq = fwnode_irq_get(fwnode, 0);
-	}
-	if (irq < 0)
-		return dev_err_probe(dev, irq, "error missing INT1 interrupt\n");
+	if (irq == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
 
-	irq_type = irq_get_trigger_type(irq);
-	if (!irq_type)
-		irq_type = IRQF_TRIGGER_FALLING;
+	if (irq > 0) {
+		irq_type = irq_get_trigger_type(irq);
+		if (!irq_type)
+			irq_type = IRQF_TRIGGER_FALLING;
+	} else {
+		irq = 0;
+		irq_type = 0;
+	}
 
 	open_drain = device_property_read_bool(dev, "drive-open-drain");
 
@@ -798,9 +806,11 @@ int inv_icm42600_core_probe(struct regmap *regmap, int chip,
 	if (IS_ERR(st->indio_accel))
 		return PTR_ERR(st->indio_accel);
 
-	ret = inv_icm42600_irq_init(st, irq, irq_type, open_drain);
-	if (ret)
-		return ret;
+	if (irq > 0) {
+		ret = inv_icm42600_irq_init(st, irq, irq_type, open_drain);
+		if (ret)
+			return ret;
+	}
 
 	/* setup runtime power management */
 	ret = devm_pm_runtime_set_active_enabled(dev);
@@ -844,7 +854,7 @@ static int inv_icm42600_suspend(struct device *dev)
 
 	/* keep chip on and wake-up capable if APEX and wakeup on */
 	accel_dev = &st->indio_accel->dev;
-	wakeup = st->apex.on && device_may_wakeup(accel_dev);
+	wakeup = st->irq > 0 && st->apex.on && device_may_wakeup(accel_dev);
 	if (wakeup) {
 		/* keep accel on and setup irq for wakeup */
 		accel_conf = st->conf.accel.mode;
@@ -892,7 +902,7 @@ static int inv_icm42600_resume(struct device *dev)
 
 	/* check wakeup capability */
 	accel_dev = &st->indio_accel->dev;
-	wakeup = st->apex.on && device_may_wakeup(accel_dev);
+	wakeup = st->irq > 0 && st->apex.on && device_may_wakeup(accel_dev);
 	/* restore irq state or vddio if cut off */
 	if (wakeup) {
 		enable_irq(st->irq);

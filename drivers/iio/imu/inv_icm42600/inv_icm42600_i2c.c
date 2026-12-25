@@ -74,6 +74,7 @@ static int inv_icm42600_probe(struct i2c_client *client)
  * supported by this driver
  */
 static const struct i2c_device_id inv_icm42600_id[] = {
+	{ .name = "icm40607", .driver_data = INV_CHIP_ICM40607 },
 	{ .name = "icm42600", .driver_data = INV_CHIP_ICM42600 },
 	{ .name = "icm42602", .driver_data = INV_CHIP_ICM42602 },
 	{ .name = "icm42605", .driver_data = INV_CHIP_ICM42605 },
@@ -87,6 +88,9 @@ MODULE_DEVICE_TABLE(i2c, inv_icm42600_id);
 
 static const struct of_device_id inv_icm42600_of_matches[] = {
 	{
+		.compatible = "invensense,icm40607",
+		.data = (void *)INV_CHIP_ICM40607,
+	}, {
 		.compatible = "invensense,icm42600",
 		.data = (void *)INV_CHIP_ICM42600,
 	}, {

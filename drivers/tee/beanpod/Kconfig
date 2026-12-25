@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config BEANPOD_TEE
+	tristate "Microtrust Beanpod iSEE TEE"
+	depends on ARM64 && HAVE_ARM_SMCCC
+	help
+	  This implements the Microtrust Beanpod iSEE Trusted Execution
+	  Environment (TEE) driver for MediaTek SoCs, exposing standard
+	  GlobalPlatform TEE client sessions on /dev/teeX along with
+	  the userspace VFS and boot control devices.

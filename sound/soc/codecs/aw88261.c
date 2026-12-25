@@ -1018,11 +1018,31 @@ static int aw88261_trigger(struct snd_pcm_substream *substream, int cmd,
 	return 0;
 }
 
+/*
+ * Unmuted at the end of the back end's prepare. Where the CPU DAI runs the
+ * interface from prepare (QDSP6 AFE ports), start the amplifier here too:
+ * a voice call's front end is only prepared, never triggered, and its back
+ * end plays the call all the same. Where the interface only runs from
+ * trigger, the start retries and the trigger queues it again.
+ */
+static int aw88261_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
+{
+	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(dai->component);
+
+	if (!mute)
+		queue_delayed_work(system_dfl_wq, &aw88261->start_work,
+				   msecs_to_jiffies(AW88261_START_WORK_DELAY_MS));
+
+	return 0;
+}
+
 static const struct snd_soc_dai_ops aw88261_dai_ops = {
 	.set_fmt = aw88261_set_fmt,
 	.hw_params = aw88261_hw_params,
 	.set_tdm_slot = aw88261_set_tdm_slot,
 	.trigger = aw88261_trigger,
+	.mute_stream = aw88261_mute_stream,
+	.no_capture_mute = 1,
 };
 
 static struct snd_soc_dai_driver aw88261_dai[] = {

@@ -111,6 +111,8 @@ static size_t async_release(struct qcomtee_object_invoke_ctx *oic,
 	int i;
 
 	msg = (struct qcomtee_async_release_msg *)async_msg;
+	if (size < sizeof(*msg) || struct_size(msg, object_ids, msg->counts) > size)
+		return 0;
 
 	for (i = 0; i < msg->counts; i++) {
 		object = qcomtee_idx_erase(oic, msg->object_ids[i]);
@@ -130,13 +132,15 @@ static size_t async_release(struct qcomtee_object_invoke_ctx *oic,
 void qcomtee_fetch_async_reqs(struct qcomtee_object_invoke_ctx *oic)
 {
 	struct qcomtee_async_msg_hdr *async_msg;
+	struct qcomtee *qcomtee = tee_get_drvdata(oic->ctx->teedev);
 	struct qcomtee_buffer async_buffer;
 	size_t consumed, used = 0;
 	u16 major_ver;
 
 	qcomtee_get_async_buffer(oic, &async_buffer);
 
-	while (async_buffer.size - used > QCOMTEE_ASYNC_MSG_ZERO) {
+	while (used < async_buffer.size &&
+	       async_buffer.size - used > QCOMTEE_ASYNC_MSG_ZERO) {
 		async_msg = (struct qcomtee_async_msg_hdr *)(async_buffer.addr +
 							     used);
 		/*
@@ -171,6 +175,10 @@ void qcomtee_fetch_async_reqs(struct qcomtee_object_invoke_ctx *oic)
 			       async_msg->op);
 			goto out;
 		}
+
+		/* QTEE 5.2 returns only one release list outside callbacks. */
+		if (qcomtee->single_release && !(oic->flags & QCOMTEE_OIC_FLAG_BUSY))
+			goto out;
 
 		/* Next async message. */
 		used += qcomtee_msg_offset_align(consumed);

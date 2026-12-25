@@ -8,6 +8,7 @@
 #include <linux/export.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pm_runtime.h>
 
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
@@ -115,6 +116,17 @@ static int drm_aux_bridge_probe(struct auxiliary_device *auxdev,
 				const struct auxiliary_device_id *id)
 {
 	struct drm_aux_bridge_data *data;
+	int ret;
+
+	/*
+	 * The bridge shares the OF node of its parent, so the auxiliary bus
+	 * attaches it to the parent's power domain. The bridge itself drives
+	 * no hardware: let it stay runtime suspended so it does not keep that
+	 * domain on forever.
+	 */
+	ret = devm_pm_runtime_enable(&auxdev->dev);
+	if (ret)
+		return ret;
 
 	data = devm_drm_bridge_alloc(&auxdev->dev, struct drm_aux_bridge_data,
 				     bridge, &drm_aux_bridge_funcs);

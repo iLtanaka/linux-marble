@@ -1,0 +1,5 @@
+# OnePlus 9
+name='OnePlus 9'
+vendor=qcom
+soc=sm8350
+boot=android-gki

@@ -1105,8 +1105,20 @@ static int wsa883x_update_status(struct sdw_slave *slave,
 	if (status == SDW_SLAVE_UNATTACHED)
 		wsa883x->hw_init = false;
 
-	if (status == SDW_SLAVE_ATTACHED && slave->dev_num > 0)
+	/*
+	 * When the bus is reset on resume, the amplifier attaches while this
+	 * device is still runtime suspended and its regmap is cache only: the
+	 * ID reads would fail with -EBUSY and the init table would never
+	 * reach the hardware. Runtime resume does the init then.
+	 */
+	if (status == SDW_SLAVE_ATTACHED && slave->dev_num > 0) {
+		if (!pm_runtime_active(wsa883x->dev)) {
+			/* Enumerated again while asleep: the registers are lost. */
+			wsa883x->hw_init = false;
+			return 0;
+		}
 		return wsa883x_init(wsa883x);
+	}
 
 	return 0;
 }
@@ -1698,9 +1710,14 @@ static int wsa883x_runtime_suspend(struct device *dev)
 static int wsa883x_runtime_resume(struct device *dev)
 {
 	struct regmap *regmap = dev_get_regmap(dev, NULL);
+	struct wsa883x_priv *wsa883x = dev_get_drvdata(dev);
 	int ret;
 
 	regcache_cache_only(regmap, false);
+	/* The init update_status left for runtime resume, see there */
+	ret = wsa883x_init(wsa883x);
+	if (ret)
+		dev_warn(dev, "Failed to initialise the amplifier: %d\n", ret);
 	ret = regcache_sync(regmap);
 	if (ret) {
 		regcache_cache_only(regmap, true);

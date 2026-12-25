@@ -661,6 +661,10 @@ static const struct of_device_id ipa_match[] = {
 		.data		= &ipa_data_v4_7,
 	},
 	{
+		.compatible	= "qcom,sm7250-ipa",
+		.data		= &ipa_data_v4_7_sm7250,
+	},
+	{
 		.compatible	= "qcom,sm8350-ipa",
 		.data		= &ipa_data_v4_9,
 	},
@@ -679,6 +683,10 @@ static const struct of_device_id ipa_match[] = {
 	{
 		.compatible	= "qcom,kaanapali-ipa",
 		.data		= &ipa_data_v5_5_kaanapali,
+	},
+	{
+		.compatible	= "qcom,sm8450-ipa",
+		.data		= &ipa_data_v5_1,
 	},
 	{
 		.compatible	= "qcom,milos-ipa",

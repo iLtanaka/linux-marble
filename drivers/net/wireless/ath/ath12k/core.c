@@ -241,6 +241,7 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
 		return ret;
 
 	reinit_completion(&ab->restart_completed);
+	WRITE_ONCE(ab->resuming, true);
 	ret = ath12k_hif_power_up(ab);
 	if (ret)
 		ath12k_warn(ab, "failed to power up hif during resume: %d\n", ret);
@@ -248,6 +249,63 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
 	return ret;
 }
 EXPORT_SYMBOL(ath12k_core_resume_early);
+
+static void ath12k_core_restore_regd(struct ath12k_base *ab)
+{
+	struct ath12k *ar;
+	struct ath12k_hw *ah;
+	bool same_cc;
+	int i, ret;
+
+	for (i = 0; i < ab->num_radios; i++) {
+		ar = ab->pdevs[i].ar;
+		if (!ar || !ar->alpha2[0] || !ar->alpha2[1] ||
+		    (ar->alpha2[0] == '0' && ar->alpha2[1] == '0'))
+			continue;
+
+		/* Let any cold-boot default regd work finish before checking. */
+		flush_work(&ar->regd_update_work);
+
+		spin_lock_bh(&ab->base_lock);
+		same_cc = ab->new_regd[ar->pdev_idx] &&
+			  !memcmp(ab->new_regd[ar->pdev_idx]->alpha2,
+				  ar->alpha2, 2);
+		spin_unlock_bh(&ab->base_lock);
+		if (same_cc)
+			continue;
+
+		ah = ath12k_ar_to_ah(ar);
+		ah->regd_updated = false;
+		reinit_completion(&ar->regd_update_completed);
+
+		if (ab->hw_params->current_cc_support) {
+			struct wmi_set_current_country_arg arg = {};
+
+			memcpy(&arg.alpha2, ar->alpha2, 2);
+			ret = ath12k_wmi_send_set_current_country_cmd(ar, &arg);
+		} else {
+			struct ath12k_wmi_init_country_arg arg = {
+				.flags = ALPHA_IS_SET,
+			};
+
+			memcpy(&arg.cc_info.alpha2, ar->alpha2, 2);
+			ret = ath12k_wmi_send_init_country_cmd(ar, &arg);
+		}
+
+		if (ret) {
+			ath12k_warn(ab, "failed to restore country %c%c on resume: %d\n",
+				    ar->alpha2[0], ar->alpha2[1], ret);
+			continue;
+		}
+
+		if (!wait_for_completion_timeout(&ar->regd_update_completed,
+						 ATH12K_REG_UPDATE_TIMEOUT_HZ))
+			ath12k_warn(ab, "timeout restoring country %c%c on resume\n",
+				    ar->alpha2[0], ar->alpha2[1]);
+		else
+			flush_work(&ar->regd_update_work);
+	}
+}
 
 int ath12k_core_resume(struct ath12k_base *ab)
 {
@@ -260,10 +318,13 @@ int ath12k_core_resume(struct ath12k_base *ab)
 
 	time_left = wait_for_completion_timeout(&ab->restart_completed,
 						ATH12K_RESET_TIMEOUT_HZ);
+	WRITE_ONCE(ab->resuming, false);
 	if (time_left == 0) {
 		ath12k_warn(ab, "timeout while waiting for restart complete");
 		return -ETIMEDOUT;
 	}
+
+	ath12k_core_restore_regd(ab);
 
 	return 0;
 }
@@ -1002,6 +1063,9 @@ static int ath12k_core_start(struct ath12k_base *ab)
 				ath12k_err(ab, "failed to disable dbs: %d\n", ret);
 				goto err_reo_cleanup;
 			}
+		} else if (ab->hw_params->disable_async_sbs) {
+			/* Failure only leaves the firmware default in place. */
+			ath12k_wmi_disable_async_sbs(ab);
 		}
 	}
 
@@ -1720,6 +1784,10 @@ static void ath12k_core_reset(struct work_struct *work)
 	struct ath12k_hw_group *ag = ab->ag;
 	int reset_count, fail_cont_count, i;
 	long time_left;
+
+	/* The new MHI devices are probed only after the system resume */
+	if (READ_ONCE(ab->resuming))
+		complete(&ab->restart_completed);
 
 	if (!(test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags))) {
 		ath12k_warn(ab, "ignore reset dev flags 0x%lx\n", ab->dev_flags);

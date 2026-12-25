@@ -30,7 +30,9 @@
 #include <linux/pm.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/spinlock.h>
 #include <linux/unaligned.h>
+#include <linux/wait.h>
 #include <linux/workqueue.h>
 
 #define AW9620X_REG_FWVER	0x1a0c
@@ -79,12 +81,16 @@ struct aw9620x {
 	struct aw9620x_reg *regs;
 	size_t num_regs;
 	struct mutex lock;
+	spinlock_t state_lock;
+	wait_queue_head_t wait;
 	struct work_struct resume_work;
 	struct drm_panel_follower panel_follower;
 	unsigned int code;
 	int irq;
 	bool has_panel;
 	bool panel_prepared;
+	bool suspended;
+	bool removing;
 	bool powered;
 };
 
@@ -93,6 +99,32 @@ static const struct regmap_config aw9620x_regmap = {
 	.val_bits = 32,
 	.max_register = 0xffff,
 };
+
+static bool aw9620x_should_be_on_locked(struct aw9620x *aw)
+{
+	return (!aw->has_panel || aw->panel_prepared) &&
+	       !aw->suspended && !aw->removing;
+}
+
+static bool aw9620x_should_be_on(struct aw9620x *aw)
+{
+	bool on;
+
+	spin_lock(&aw->state_lock);
+	on = aw9620x_should_be_on_locked(aw);
+	spin_unlock(&aw->state_lock);
+
+	return on;
+}
+
+static int aw9620x_wait_ms(struct aw9620x *aw, unsigned int ms)
+{
+	if (wait_event_timeout(aw->wait, !aw9620x_should_be_on(aw),
+			       msecs_to_jiffies(ms) + 1))
+		return -ECANCELED;
+
+	return aw9620x_should_be_on(aw) ? 0 : -ECANCELED;
+}
 
 static int aw9620x_reset(struct aw9620x *aw)
 {
@@ -105,25 +137,38 @@ static int aw9620x_reset(struct aw9620x *aw)
 	if (ret)
 		return ret;
 	usleep_range(1000, 2000);
+	if (!aw9620x_should_be_on(aw))
+		return -ECANCELED;
 
 	ret = regmap_write(rm, AW9620X_REG_MCFG, 0);
 	if (ret)
 		return ret;
-	msleep(AW9620X_MCFG_MS);
+	ret = aw9620x_wait_ms(aw, AW9620X_MCFG_MS);
+	if (ret)
+		return ret;
 
 	ret = regmap_write(rm, AW9620X_REG_RSTNALL, AW9620X_RSTNALL_RESET);
 	if (ret)
 		return ret;
-	msleep(AW9620X_POWER_ON_MS);
+	ret = aw9620x_wait_ms(aw, AW9620X_POWER_ON_MS);
+	if (ret)
+		return ret;
 
 	ret = regmap_write(rm, AW9620X_REG_FLASH_WAKE, AW9620X_FLASH_WAKE_OFF);
 	if (ret)
 		return ret;
 
 	/* The program flags its start in IRQSRC */
-	return regmap_read_poll_timeout(rm, AW9620X_REG_IRQSRC, irqsrc,
-					irqsrc & AW9620X_IRQ_INIT_OVER, 1000,
-					AW9620X_INIT_WAIT_MS * 1000);
+	ret = regmap_read_poll_timeout(rm, AW9620X_REG_IRQSRC, irqsrc,
+				       (irqsrc & AW9620X_IRQ_INIT_OVER) ||
+				       !aw9620x_should_be_on(aw),
+				       1000, AW9620X_INIT_WAIT_MS * 1000);
+	if (ret)
+		return ret;
+	if (!aw9620x_should_be_on(aw))
+		return -ECANCELED;
+
+	return 0;
 }
 
 static int aw9620x_load_config(struct aw9620x *aw, const char *name)
@@ -180,6 +225,8 @@ static int aw9620x_apply_config(struct aw9620x *aw)
 	int ret;
 
 	for (i = 0; i < aw->num_regs; i++) {
+		if (!aw9620x_should_be_on(aw))
+			return -ECANCELED;
 		ret = regmap_write(aw->regmap, aw->regs[i].addr,
 				   aw->regs[i].val);
 		if (ret) {
@@ -241,13 +288,17 @@ static int aw9620x_power_on_locked(struct aw9620x *aw)
 
 	if (aw->powered)
 		return 0;
+	if (!aw9620x_should_be_on(aw))
+		return -ECANCELED;
 
 	ret = regulator_enable(aw->vcc);
 	if (ret)
 		return ret;
-	msleep(AW9620X_POWER_ON_MS);
-
-	ret = aw9620x_start_chip(aw, NULL);
+	ret = aw9620x_wait_ms(aw, AW9620X_POWER_ON_MS);
+	if (!ret)
+		ret = aw9620x_start_chip(aw, NULL);
+	if (!ret && !aw9620x_should_be_on(aw))
+		ret = -ECANCELED;
 	if (ret) {
 		regulator_disable(aw->vcc);
 		return ret;
@@ -262,6 +313,7 @@ static int aw9620x_power_on_locked(struct aw9620x *aw)
 
 static void aw9620x_power_off(struct aw9620x *aw)
 {
+	wake_up(&aw->wait);
 	cancel_work_sync(&aw->resume_work);
 
 	mutex_lock(&aw->lock);
@@ -282,9 +334,9 @@ static void aw9620x_resume_work(struct work_struct *work)
 	int ret;
 
 	mutex_lock(&aw->lock);
-	if (!aw->has_panel || aw->panel_prepared) {
+	if (aw9620x_should_be_on(aw)) {
 		ret = aw9620x_power_on_locked(aw);
-		if (ret)
+		if (ret && ret != -ECANCELED)
 			dev_err(aw->dev, "powering on: %d\n", ret);
 	}
 	mutex_unlock(&aw->lock);
@@ -293,12 +345,15 @@ static void aw9620x_resume_work(struct work_struct *work)
 static int aw9620x_panel_prepared(struct drm_panel_follower *follower)
 {
 	struct aw9620x *aw = container_of(follower, struct aw9620x, panel_follower);
+	bool on;
 
-	mutex_lock(&aw->lock);
+	spin_lock(&aw->state_lock);
 	aw->panel_prepared = true;
-	mutex_unlock(&aw->lock);
+	on = aw9620x_should_be_on_locked(aw);
+	spin_unlock(&aw->state_lock);
 
-	schedule_work(&aw->resume_work);
+	if (on)
+		schedule_work(&aw->resume_work);
 	return 0;
 }
 
@@ -306,9 +361,9 @@ static int aw9620x_panel_unpreparing(struct drm_panel_follower *follower)
 {
 	struct aw9620x *aw = container_of(follower, struct aw9620x, panel_follower);
 
-	mutex_lock(&aw->lock);
+	spin_lock(&aw->state_lock);
 	aw->panel_prepared = false;
-	mutex_unlock(&aw->lock);
+	spin_unlock(&aw->state_lock);
 
 	aw9620x_power_off(aw);
 	return 0;
@@ -321,7 +376,13 @@ static const struct drm_panel_follower_funcs aw9620x_panel_funcs = {
 
 static void aw9620x_cleanup(void *data)
 {
-	aw9620x_power_off(data);
+	struct aw9620x *aw = data;
+
+	spin_lock(&aw->state_lock);
+	aw->removing = true;
+	spin_unlock(&aw->state_lock);
+
+	aw9620x_power_off(aw);
 }
 
 static int aw9620x_probe(struct i2c_client *client)
@@ -338,6 +399,8 @@ static int aw9620x_probe(struct i2c_client *client)
 	aw->dev = dev;
 	aw->irq = client->irq;
 	mutex_init(&aw->lock);
+	spin_lock_init(&aw->state_lock);
+	init_waitqueue_head(&aw->wait);
 	INIT_WORK(&aw->resume_work, aw9620x_resume_work);
 
 	ret = device_property_read_u32(dev, "linux,code", &aw->code);
@@ -419,7 +482,9 @@ static int aw9620x_probe(struct i2c_client *client)
 	i2c_set_clientdata(client, aw);
 
 	if (drm_is_panel_follower(dev)) {
+		spin_lock(&aw->state_lock);
 		aw->has_panel = true;
+		spin_unlock(&aw->state_lock);
 		aw9620x_power_off(aw);
 		aw->panel_follower.funcs = &aw9620x_panel_funcs;
 		ret = devm_drm_panel_add_follower(dev, &aw->panel_follower);
@@ -438,6 +503,10 @@ static int aw9620x_suspend(struct device *dev)
 {
 	struct aw9620x *aw = dev_get_drvdata(dev);
 
+	spin_lock(&aw->state_lock);
+	aw->suspended = true;
+	spin_unlock(&aw->state_lock);
+
 	aw9620x_power_off(aw);
 	return 0;
 }
@@ -445,11 +514,15 @@ static int aw9620x_suspend(struct device *dev)
 static int aw9620x_resume(struct device *dev)
 {
 	struct aw9620x *aw = dev_get_drvdata(dev);
+	bool on;
 
-	mutex_lock(&aw->lock);
-	if (!aw->has_panel || aw->panel_prepared)
+	spin_lock(&aw->state_lock);
+	aw->suspended = false;
+	on = aw9620x_should_be_on_locked(aw);
+	spin_unlock(&aw->state_lock);
+
+	if (on)
 		schedule_work(&aw->resume_work);
-	mutex_unlock(&aw->lock);
 
 	return 0;
 }

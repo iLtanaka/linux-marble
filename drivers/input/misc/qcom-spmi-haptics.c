@@ -35,6 +35,8 @@
 #define HAP_CFG_VMAX_REG		0x48
 #define   VMAX_STEP_MV			50
 #define   VMAX_MV_MAX			10000
+#define HAP_CFG_DRV_WF_SEL_REG		0x49
+#define  DRV_WF_FMT_BIT			BIT(4)
 #define HAP_CFG_SPMI_PLAY_REG		0x4C
 #define  PLAY_EN_BIT			BIT(7)
 #define  PAT_SRC_MASK			GENMASK(2, 0)
@@ -89,7 +91,6 @@
 #define HAP_PTN_MMAP_PAT1_REG		0xA1
 #define  MMAP_PAT_REGS			4
 
-#define FIFO_EMPTY_THRESH		256
 #define FIFO_INIT_FILL			320
 
 #define HAPTICS_AUTOSUSPEND_MS		1000
@@ -167,18 +168,24 @@ struct haptics_play_req {
 
 /**
  * struct qcom_haptics_hw - Differences between haptics module revisions
- * @mem_bytes:        memory shared by the FIFO and PAT_MEM play modes
- * @fifo_mem_step:    bytes per unit of the MMAP_FIFO length
- * @fifo_thresh_step: bytes per unit of the FIFO empty threshold
- * @fault_clr:        all the bits of FAULT_CLR
- * @pat_mmap:         the PATx_MEM partitions are set in MMAP_PAT1..4
+ * @mem_bytes:         memory available for FIFO (and PAT_MEM where shared)
+ * @fifo_mem_step:     bytes per unit of MMAP_FIFO length, or 0 for fixed FIFO
+ * @fifo_thresh_step:  bytes per unit of the FIFO empty threshold
+ * @fifo_empty_thresh: FIFO empty refill threshold in bytes
+ * @fault_clr:         all the bits of FAULT_CLR
+ * @pat_mmap:          the PATx_MEM partitions are set in MMAP_PAT1..4
+ * @has_ramp_dn_cfg2:  RAMP_DN_CFG2 register is present
+ * @has_mem_flush:     MEM_OP_ACCESS register is present to flush the FIFO
  */
 struct qcom_haptics_hw {
 	u32 mem_bytes;
 	u32 fifo_mem_step;
 	u32 fifo_thresh_step;
+	u32 fifo_empty_thresh;
 	u8 fault_clr;
 	bool pat_mmap;
+	bool has_ramp_dn_cfg2;
+	bool has_mem_flush;
 };
 
 /* PM8350B: the FIFO layout and fault bits match HAP530_HV */
@@ -194,8 +201,11 @@ static const struct qcom_haptics_hw hap525_hv = {
 	.mem_bytes		= 2048,
 	.fifo_mem_step		= 128,
 	.fifo_thresh_step	= 32,
+	.fifo_empty_thresh	= 256,
 	.fault_clr		= FAULT_CLR_HAP525,
 	.pat_mmap		= true,
+	.has_ramp_dn_cfg2	= true,
+	.has_mem_flush		= true,
 };
 
 /* PMIH0108 */
@@ -203,7 +213,10 @@ static const struct qcom_haptics_hw hap530_hv = {
 	.mem_bytes		= 8192,
 	.fifo_mem_step		= 64,
 	.fifo_thresh_step	= 64,
+	.fifo_empty_thresh	= 256,
 	.fault_clr		= FAULT_CLR_HAP530,
+	.has_ramp_dn_cfg2	= true,
+	.has_mem_flush		= true,
 };
 
 /**
@@ -352,9 +365,12 @@ static int haptics_configure_autores(struct qcom_haptics *h)
 		return err;
 
 	/* Pre-HIZ delay: 10 µs */
-	err = cfg_write(h, HAP_CFG_RAMP_DN_CFG2_REG, AUTORES_PRE_HIZ_DLY_10US);
-	if (err)
-		return err;
+	if (h->hw->has_ramp_dn_cfg2) {
+		err = cfg_write(h, HAP_CFG_RAMP_DN_CFG2_REG,
+				AUTORES_PRE_HIZ_DLY_10US);
+		if (err)
+			return err;
+	}
 
 	/* Zero-cross window: debounce 3, no hysteresis, height 2 */
 	err = cfg_write(h, HAP_CFG_ZX_WIND_CFG_REG,
@@ -399,6 +415,13 @@ static int haptics_configure_fifo_mmap(struct qcom_haptics *h)
 	static const u8 no_pat_mem[MMAP_PAT_REGS];
 	u32 fifo_len, fifo_units;
 	int err;
+
+	if (!h->hw->fifo_mem_step) {
+		h->fifo_len = h->hw->mem_bytes;
+		/* Use 2's complement encoding for signed FIFO samples */
+		return cfg_update_bits(h, HAP_CFG_DRV_WF_SEL_REG,
+				       DRV_WF_FMT_BIT, 0);
+	}
 
 	/* Config all memory space for FIFO usage for now */
 	if (h->hw->pat_mmap) {
@@ -568,12 +591,21 @@ static int haptics_start_fifo(struct qcom_haptics *h, int effect_id)
 		return err;
 
 	/* Flush FIFO before loading new data */
-	err = ptn_write(h, HAP_PTN_MEM_OP_ACCESS_REG, MEM_FLUSH_RELOAD_BIT);
-	if (err)
-		return err;
-	err = ptn_write(h, HAP_PTN_MEM_OP_ACCESS_REG, 0);
-	if (err)
-		return err;
+	if (h->hw->has_mem_flush) {
+		err = ptn_write(h, HAP_PTN_MEM_OP_ACCESS_REG, MEM_FLUSH_RELOAD_BIT);
+		if (err)
+			return err;
+		err = ptn_write(h, HAP_PTN_MEM_OP_ACCESS_REG, 0);
+		if (err)
+			return err;
+	} else {
+		err = haptics_enable_module(h, false);
+		if (err)
+			return err;
+		err = haptics_enable_module(h, true);
+		if (err)
+			return err;
+	}
 
 	guard(mutex)(&h->fifo_lock);
 
@@ -595,7 +627,7 @@ static int haptics_start_fifo(struct qcom_haptics *h, int effect_id)
 	data_done = (h->data_written >= h->data_len);
 	if (!data_done) {
 		err = ptn_write(h, HAP_PTN_FIFO_EMPTY_CFG_REG,
-				FIFO_EMPTY_THRESH / h->hw->fifo_thresh_step);
+				h->hw->fifo_empty_thresh / h->hw->fifo_thresh_step);
 		if (err) {
 			dev_err(h->dev, "set FIFO empty threshold failed, err=%d\n", err);
 			h->fifo_data = NULL;
@@ -646,7 +678,7 @@ static irqreturn_t haptics_fifo_empty_irq(int irq, void *dev_id)
 
 	/* Refill: write the next chunk */
 	to_write = min_t(u32, h->data_len - h->data_written,
-			 h->fifo_len - FIFO_EMPTY_THRESH);
+			 h->fifo_len - h->hw->fifo_empty_thresh);
 	err = haptics_write_fifo_chunk(h, &h->fifo_data[h->data_written], to_write);
 	if (err) {
 		dev_err(h->dev, "refill FIFO samples failed, err=%d\n", err);

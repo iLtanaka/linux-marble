@@ -21,7 +21,9 @@ description: |
 
 properties:
   compatible:
-    const: google,gs101-decon
+    enum:
+      - google,gs101-decon
+      - google,gs201-decon
 
   reg:
     items:
@@ -50,16 +52,21 @@ properties:
       - const: extra
 
   clocks:
-    items:
-      - description: DPU APB clock
-      - description: DPU peripheral bus clock
-      - description: DPU data bus clock
+    minItems: 3
+    maxItems: 5
 
   clock-names:
-    items:
-      - const: pclk
-      - const: busp
-      - const: busd
+    oneOf:
+      - items:
+          - const: pclk
+          - const: busp
+          - const: busd
+      - items:
+          - const: pclk
+          - const: busp
+          - const: busd
+          - const: mif
+          - const: disp
 
   google,dpps:
     $ref: /schemas/types.yaml#/definitions/phandle-array

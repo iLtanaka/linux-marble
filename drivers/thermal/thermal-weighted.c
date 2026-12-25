@@ -9,21 +9,31 @@
  * The inputs are looked up by zone name on each read, so a zone that its
  * driver registers again, for example after a module reload, is followed.
  *
- * Inputs can also be IIO temperature channels, read directly. A zone read
- * from inside this zone's read takes the zone list lock under this zone's
- * lock, the reverse of cooling device registration; a channel read takes
- * no thermal lock.
+ * The input zones are not read from inside this zone's read: the core calls
+ * it with this zone's lock held, and the lookup takes the zone list lock,
+ * the reverse of cooling device registration, which takes the list lock and
+ * then each zone's lock. A work item reads them instead, with no zone lock
+ * held, and each read of this zone uses the zones as the work item last
+ * read them and asks it for a new reading. The zones' part of the estimate
+ * therefore lags by one poll of this zone; a surface estimate changes far
+ * more slowly than that.
+ *
+ * Inputs can also be IIO temperature channels. A channel read takes no
+ * thermal lock, so channels are read in this zone's read itself.
  */
 
 #include <linux/iio/consumer.h>
 
+#include <linux/devm-helpers.h>
 #include <linux/err.h>
 #include <linux/math64.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/spinlock.h>
 #include <linux/thermal.h>
+#include <linux/workqueue.h>
 
 struct weighted_thermal_input {
 	const char *zone;
@@ -41,14 +51,21 @@ struct weighted_thermal_sensor {
 	struct weighted_thermal_channel *channels;
 	unsigned int num_channels;
 	u32 total_weight;
+
+	/* Reads the input zones with no zone lock held. */
+	struct work_struct zones_work;
+	/* The weighted sum of the zones as last read, or why it failed. */
+	spinlock_t zones_lock;
+	s64 zones_sum;
+	int zones_err;
 };
 
-static int weighted_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
+/* The weighted sum of the input zones; fails when any of them fails. */
+static int weighted_thermal_read_zones(struct weighted_thermal_sensor *sensor, s64 *sum)
 {
-	struct weighted_thermal_sensor *sensor = thermal_zone_device_priv(tz);
-	s64 sum = 0;
 	unsigned int i;
 
+	*sum = 0;
 	for (i = 0; i < sensor->num_inputs; i++) {
 		const struct weighted_thermal_input *input = &sensor->inputs[i];
 		struct thermal_zone_device *zone;
@@ -63,12 +80,55 @@ static int weighted_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
 		if (ret)
 			return ret;
 
-		sum += (s64)input_temp * input->weight;
+		*sum += (s64)input_temp * input->weight;
+	}
+
+	return 0;
+}
+
+static void weighted_thermal_update_zones(struct weighted_thermal_sensor *sensor)
+{
+	s64 sum;
+	int err;
+
+	err = weighted_thermal_read_zones(sensor, &sum);
+
+	spin_lock(&sensor->zones_lock);
+	sensor->zones_sum = sum;
+	sensor->zones_err = err;
+	spin_unlock(&sensor->zones_lock);
+}
+
+static void weighted_thermal_zones_work(struct work_struct *work)
+{
+	weighted_thermal_update_zones(container_of(work, struct weighted_thermal_sensor,
+						   zones_work));
+}
+
+static int weighted_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
+{
+	struct weighted_thermal_sensor *sensor = thermal_zone_device_priv(tz);
+	unsigned int i;
+	s64 sum;
+	int ret;
+
+	if (sensor->num_inputs) {
+		spin_lock(&sensor->zones_lock);
+		sum = sensor->zones_sum;
+		ret = sensor->zones_err;
+		spin_unlock(&sensor->zones_lock);
+
+		/* Called with this zone's lock held: the zones are read later. */
+		queue_work(system_freezable_power_efficient_wq, &sensor->zones_work);
+		if (ret)
+			return ret;
+	} else {
+		sum = 0;
 	}
 
 	for (i = 0; i < sensor->num_channels; i++) {
 		const struct weighted_thermal_channel *channel = &sensor->channels[i];
-		int channel_temp, ret;
+		int channel_temp;
 
 		ret = iio_read_channel_processed(channel->channel, &channel_temp);
 		if (ret < 0)
@@ -185,6 +245,17 @@ static int weighted_thermal_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "weights add up to zero\n");
 
 	sensor->num_inputs = count;
+
+	/*
+	 * Before the zone, so the work is cancelled after the zone is gone and
+	 * no read can queue it again. The first read of the zone has the
+	 * zones as read here.
+	 */
+	spin_lock_init(&sensor->zones_lock);
+	ret = devm_work_autocancel(dev, &sensor->zones_work, weighted_thermal_zones_work);
+	if (ret)
+		return ret;
+	weighted_thermal_update_zones(sensor);
 
 	tzd = devm_thermal_of_zone_register(dev, 0, sensor, &weighted_thermal_ops);
 	if (IS_ERR(tzd))

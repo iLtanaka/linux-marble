@@ -10,6 +10,7 @@
 
 #define Q6APM_VOICE_RX_LINK "Voice Playback"
 #define Q6APM_VOICE_TX_LINK "Voice Capture"
+#define Q6APM_LPI_VA_LINK "VA LPI Capture"
 
 /*
  * A board has modem calls when its voice profile, the firmware with the graph
@@ -88,7 +89,8 @@ static inline int q6apm_voice_board_load(struct snd_soc_card *card,
 static inline bool q6apm_voice_backend_link(const struct snd_soc_pcm_runtime *rtd)
 {
 	return !strcmp(rtd->dai_link->name, Q6APM_VOICE_RX_LINK) ||
-		!strcmp(rtd->dai_link->name, Q6APM_VOICE_TX_LINK);
+		!strcmp(rtd->dai_link->name, Q6APM_VOICE_TX_LINK) ||
+		!strcmp(rtd->dai_link->name, Q6APM_LPI_VA_LINK);
 }
 
 int q6apm_voice_backend_open(struct snd_soc_component *component,

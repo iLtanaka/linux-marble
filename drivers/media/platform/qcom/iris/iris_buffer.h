@@ -8,7 +8,6 @@
 
 #include <media/videobuf2-v4l2.h>
 
-struct iris_core;
 struct iris_inst;
 
 #define to_iris_buffer(ptr)	container_of(ptr, struct iris_buffer, vb2)
@@ -79,6 +78,7 @@ enum iris_buffer_attributes {
  * @data_size: data size in bytes
  * @device_addr: device address of the buffer
  * @kvaddr: kernel virtual address of the buffer
+ * @arp: DMA allocation owned by CP_NON_PIXEL for Iris2 ARP, NULL otherwise
  * @dma_attrs: dma attributes
  * @flags: buffer flags. It is represented as bit masks.
  * @timestamp: timestamp of the buffer in nano seconds (ns)
@@ -96,6 +96,7 @@ struct iris_buffer {
 	size_t				data_size;
 	dma_addr_t			device_addr;
 	void				*kvaddr;
+	struct sg_table			*arp;
 	unsigned long			dma_attrs;
 	u32				flags; /* V4L2_BUF_FLAG_* */
 	u64				timestamp;
@@ -122,9 +123,5 @@ int iris_queue_buffer(struct iris_inst *inst, struct iris_buffer *buf);
 int iris_queue_deferred_buffers(struct iris_inst *inst, enum iris_buffer_type buf_type);
 int iris_vb2_buffer_done(struct iris_inst *inst, struct iris_buffer *buf);
 void iris_vb2_queue_error(struct iris_inst *inst);
-
-bool iris_arp_pool_enabled(struct iris_core *core);
-int iris_arp_alloc(struct iris_inst *inst, struct iris_buffer *buffer);
-void iris_arp_free(struct iris_inst *inst, struct iris_buffer *buffer);
 
 #endif

@@ -24,6 +24,7 @@
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/random.h>
 #include <linux/remoteproc.h>
 #include <linux/rpmsg/gs101_aoc.h>
@@ -88,7 +89,10 @@ enum aoc_param {
 /* Once up, the firmware publishes its control block. */
 #define AOC_ONLINE_TIMEOUT_US		(5 * USEC_PER_SEC)
 
-#define AOC_NUM_DOORBELLS		16
+#define AOC_MAX_DOORBELLS		48
+
+/* Optional stage-2 MPU, in BLK_AOC */
+#define AOC_S2MPU_CTRL0			0x0
 
 /* The AoC's watchdog, in its power control unit */
 #define AOC_PCU				0xb00000
@@ -112,8 +116,16 @@ static const char * const gs101_aoc_sensor_supplies[] = {
 	"sensors-1v8", "sensors-3v3",
 };
 
-/* gs101's product ID, as the chip ID block reports it */
+/* Product IDs, as the chip ID block reports them */
 #define GS101_PRODUCT_ID		0x09845000
+#define GS201_PRODUCT_ID		0x09855000
+
+struct gs101_aoc_soc {
+	u32 product_id;
+	bool force_vnom;
+	bool cycle_sensors;
+	bool pm_runtime_iommu;
+};
 
 struct aoc_auth_header {
 	__le32 magic;
@@ -161,13 +173,18 @@ struct aoc_iommu_region {
 /**
  * struct gs101_aoc - the AoC's driver data.
  * @dev:		the AoC's device.
+ * @soc:		what differs between SoCs.
  * @rproc:		its remote processor.
  * @req:		the power request register.
  * @blk:		the subsystem's own registers.
+ * @pcu:		the power control unit's registers.
+ * @s2mpu:		the AoC's S2MPU, opened at power on where no hypervisor
+ *			manages it.
  * @pmu:		the PMU, which reports the AoC's reset.
  * @pmu_offset:		where, in the PMU.
  * @gsa:		the GSA that authenticates and starts its firmware.
  * @sensors:		the supplies of the sensors attached to the AoC.
+ * @sensors_cycled:	the sensor supplies were cycled before the first run.
  * @carveout_pa:	where the carveout is.
  * @carveout_size:	how large.
  * @carveout:		the carveout, mapped.
@@ -180,6 +197,7 @@ struct aoc_iommu_region {
  * @ipc_offset:		where the parameters and the control block are, in
  *			the carveout.
  * @loaded:		the GSA holds the image.
+ * @num_doorbells:	how many doorbells the device tree gives.
  * @cl:			the doorbells' clients.
  * @chans:		the doorbells.
  * @doorbells:		how many doorbells the AoC rang.
@@ -189,13 +207,17 @@ struct aoc_iommu_region {
  */
 struct gs101_aoc {
 	struct device *dev;
+	const struct gs101_aoc_soc *soc;
 	struct rproc *rproc;
 	void __iomem *req;
 	void __iomem *blk;
+	void __iomem *pcu;
+	void __iomem *s2mpu;
 	struct regmap *pmu;
 	u32 pmu_offset;
 	struct gs101_gsa *gsa;
 	struct regulator_bulk_data sensors[ARRAY_SIZE(gs101_aoc_sensor_supplies)];
+	bool sensors_cycled;
 	phys_addr_t carveout_pa;
 	size_t carveout_size;
 	void *carveout;
@@ -207,8 +229,9 @@ struct gs101_aoc {
 	unsigned int num_regions;
 	u32 ipc_offset;
 	bool loaded;
-	struct mbox_client cl[AOC_NUM_DOORBELLS];
-	struct mbox_chan *chans[AOC_NUM_DOORBELLS];
+	unsigned int num_doorbells;
+	struct mbox_client cl[AOC_MAX_DOORBELLS];
+	struct mbox_chan *chans[AOC_MAX_DOORBELLS];
 	atomic_t doorbells;
 	struct rproc_subdev *services;
 	int wdt_irq;
@@ -346,13 +369,16 @@ static int gs101_aoc_load(struct rproc *rproc, const struct firmware *fw)
 
 static u32 gs101_aoc_chip_revision(void)
 {
-	static const struct soc_device_attribute gs101_revs[] = {
+	static const struct soc_device_attribute aoc_revs[] = {
 		{ .soc_id = "GS101", .revision = "10", .data = (void *)0x10 },
 		{ .soc_id = "GS101", .revision = "11", .data = (void *)0x11 },
 		{ .soc_id = "GS101", .revision = "20", .data = (void *)0x20 },
+		{ .soc_id = "GS201", .revision = "10", .data = (void *)0x10 },
+		{ .soc_id = "GS201", .revision = "11", .data = (void *)0x11 },
+		{ .soc_id = "GS201", .revision = "20", .data = (void *)0x20 },
 		{ }
 	};
-	const struct soc_device_attribute *m = soc_device_match(gs101_revs);
+	const struct soc_device_attribute *m = soc_device_match(aoc_revs);
 
 	return m ? (uintptr_t)m->data : 0;
 }
@@ -375,7 +401,7 @@ static void gs101_aoc_write_params(struct gs101_aoc *aoc)
 		{ AOC_PARAM_PLAYBACK_HEAP_SIZE, AOC_PLAYBACK_HEAP_SIZE },
 		{ AOC_PARAM_CAPTURE_HEAP_ADDR, capture },
 		{ AOC_PARAM_CAPTURE_HEAP_SIZE, AOC_CAPTURE_HEAP_SIZE },
-		{ AOC_PARAM_FORCE_VNOM, 0 },
+		{ AOC_PARAM_FORCE_VNOM, aoc->soc->force_vnom },
 		{ AOC_PARAM_DISABLE_MM, 0 },
 		{ AOC_PARAM_ENABLE_UART, 0 },
 		{ AOC_PARAM_FORCE_ULTRASONIC, 0 },
@@ -384,7 +410,7 @@ static void gs101_aoc_write_params(struct gs101_aoc *aoc)
 		{ AOC_PARAM_CHIP_TYPE, 0 },
 		{ AOC_PARAM_GNSS_TYPE, 0 },
 		{ AOC_PARAM_VOLTE_RELEASE_MIF, 0 },
-		{ AOC_PARAM_CHIP_PRODUCT_ID, GS101_PRODUCT_ID },
+		{ AOC_PARAM_CHIP_PRODUCT_ID, aoc->soc->product_id },
 		{ AOC_PARAM_WIFI_CHIP, 0 },
 	};
 	u32 *p = aoc->carveout + aoc->ipc_offset;
@@ -438,6 +464,24 @@ static int gs101_aoc_prepare(struct rproc *rproc)
 	u32 ack;
 	int ret;
 
+	/*
+	 * Sensor rails can stay on across a warm reboot, leaving the I3C
+	 * sensors in their prior AoC state; cycle them before the first run.
+	 */
+	if (aoc->soc->cycle_sensors && !aoc->sensors_cycled) {
+		aoc->sensors_cycled = true;
+		if (regulator_is_enabled(aoc->sensors[0].consumer) > 0 ||
+		    regulator_is_enabled(aoc->sensors[1].consumer) > 0) {
+			ret = regulator_bulk_enable(ARRAY_SIZE(aoc->sensors),
+						    aoc->sensors);
+			if (!ret) {
+				regulator_bulk_disable(ARRAY_SIZE(aoc->sensors),
+						       aoc->sensors);
+				msleep(AOC_SENSORS_OFF_MS);
+			}
+		}
+	}
+
 	/* The firmware looks for its sensors as it comes up. */
 	ret = regulator_bulk_enable(ARRAY_SIZE(aoc->sensors), aoc->sensors);
 	if (ret) {
@@ -450,16 +494,38 @@ static int gs101_aoc_prepare(struct rproc *rproc)
 				 AOC_REQ_TIMEOUT_US);
 	if (ret) {
 		dev_err(aoc->dev, "the subsystem did not power on\n");
-		writel(0, aoc->req + AOC_REQ);
-		regulator_bulk_disable(ARRAY_SIZE(aoc->sensors), aoc->sensors);
+		goto err_power_off;
 	}
 
+	/*
+	 * Without a hypervisor managing the AoC's S2MPU, open CTRL0 once
+	 * BLK_AOC is powered on.
+	 */
+	if (aoc->s2mpu)
+		writel(0, aoc->s2mpu + AOC_S2MPU_CTRL0);
+
+	if (aoc->soc->pm_runtime_iommu) {
+		ret = pm_runtime_resume_and_get(aoc->dev);
+		if (ret) {
+			dev_err(aoc->dev, "IOMMU resume failed: %d\n", ret);
+			goto err_power_off;
+		}
+	}
+
+	return 0;
+
+err_power_off:
+	writel(0, aoc->req + AOC_REQ);
+	regulator_bulk_disable(ARRAY_SIZE(aoc->sensors), aoc->sensors);
 	return ret;
 }
 
 static int gs101_aoc_unprepare(struct rproc *rproc)
 {
 	struct gs101_aoc *aoc = rproc->priv;
+
+	if (aoc->soc->pm_runtime_iommu)
+		pm_runtime_put_sync(aoc->dev);
 
 	writel(0, aoc->req + AOC_REQ);
 
@@ -486,7 +552,7 @@ static void gs101_aoc_unload(struct gs101_aoc *aoc)
  */
 static int gs101_aoc_reset(struct gs101_aoc *aoc)
 {
-	void __iomem *pcu = aoc->blk + AOC_PCU;
+	void __iomem *pcu = aoc->pcu;
 	u32 val;
 	int ret;
 
@@ -631,7 +697,7 @@ static int gs101_aoc_ring(struct device *dev, unsigned int doorbell)
 	struct gs101_aoc *aoc = dev_get_drvdata(dev);
 	int ret;
 
-	if (doorbell >= AOC_NUM_DOORBELLS)
+	if (doorbell >= aoc->num_doorbells)
 		return -EINVAL;
 
 	ret = mbox_send_message(aoc->chans[doorbell], NULL);
@@ -656,16 +722,24 @@ static void gs101_aoc_free_doorbells(void *data)
 	struct gs101_aoc *aoc = data;
 	unsigned int i;
 
-	for (i = 0; i < AOC_NUM_DOORBELLS; i++)
+	for (i = 0; i < aoc->num_doorbells; i++)
 		if (!IS_ERR_OR_NULL(aoc->chans[i]))
 			mbox_free_channel(aoc->chans[i]);
 }
 
 static int gs101_aoc_request_doorbells(struct gs101_aoc *aoc)
 {
+	int count;
 	unsigned int i;
 
-	for (i = 0; i < AOC_NUM_DOORBELLS; i++) {
+	count = of_count_phandle_with_args(aoc->dev->of_node, "mboxes",
+					   "#mbox-cells");
+	if (count <= 0 || count > AOC_MAX_DOORBELLS)
+		return dev_err_probe(aoc->dev, count < 0 ? count : -EINVAL,
+				     "bad doorbell count %d\n", count);
+	aoc->num_doorbells = count;
+
+	for (i = 0; i < aoc->num_doorbells; i++) {
 		aoc->cl[i].dev = aoc->dev;
 		aoc->cl[i].rx_callback = gs101_aoc_doorbell;
 		aoc->chans[i] = mbox_request_channel(&aoc->cl[i], i);
@@ -709,6 +783,7 @@ static int gs101_aoc_probe(struct platform_device *pdev)
 
 	aoc = rproc->priv;
 	aoc->dev = dev;
+	aoc->soc = device_get_match_data(dev);
 	aoc->rproc = rproc;
 	platform_set_drvdata(pdev, aoc);
 
@@ -735,9 +810,24 @@ static int gs101_aoc_probe(struct platform_device *pdev)
 	aoc->req = devm_platform_ioremap_resource_byname(pdev, "req");
 	if (IS_ERR(aoc->req))
 		return PTR_ERR(aoc->req);
-	aoc->blk = devm_platform_ioremap_resource_byname(pdev, "aoc");
-	if (IS_ERR(aoc->blk))
-		return PTR_ERR(aoc->blk);
+
+	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "pcu")) {
+		aoc->pcu = devm_platform_ioremap_resource_byname(pdev, "pcu");
+		if (IS_ERR(aoc->pcu))
+			return PTR_ERR(aoc->pcu);
+	} else {
+		aoc->blk = devm_platform_ioremap_resource_byname(pdev, "aoc");
+		if (IS_ERR(aoc->blk))
+			return PTR_ERR(aoc->blk);
+		aoc->pcu = aoc->blk + AOC_PCU;
+	}
+
+	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "s2mpu")) {
+		aoc->s2mpu = devm_platform_ioremap_resource_byname(pdev,
+								   "s2mpu");
+		if (IS_ERR(aoc->s2mpu))
+			return PTR_ERR(aoc->s2mpu);
+	}
 
 	aoc->pmu = exynos_get_pmu_regmap_by_phandle(dev->of_node,
 						    "samsung,pmu-syscon");
@@ -786,11 +876,29 @@ static int gs101_aoc_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	if (aoc->soc->pm_runtime_iommu) {
+		ret = devm_pm_runtime_enable(dev);
+		if (ret)
+			return ret;
+	}
+
 	return devm_rproc_add(dev, rproc);
 }
 
+static const struct gs101_aoc_soc gs101_aoc_soc = {
+	.product_id = GS101_PRODUCT_ID,
+};
+
+static const struct gs101_aoc_soc gs201_aoc_soc = {
+	.product_id = GS201_PRODUCT_ID,
+	.force_vnom = true,
+	.cycle_sensors = true,
+	.pm_runtime_iommu = true,
+};
+
 static const struct of_device_id gs101_aoc_match[] = {
-	{ .compatible = "google,gs101-aoc" },
+	{ .compatible = "google,gs101-aoc", .data = &gs101_aoc_soc },
+	{ .compatible = "google,gs201-aoc", .data = &gs201_aoc_soc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gs101_aoc_match);
