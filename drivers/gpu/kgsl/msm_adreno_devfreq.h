@@ -65,6 +65,9 @@ struct msm_adreno_extended_profile {
 	struct devfreq_dev_profile profile;
 };
 
+/* Tuning for the generic simple_ondemand governor when KGSL uses it */
+extern struct devfreq_simple_ondemand_data ondemand_data;
+
 struct msm_busmon_extended_profile {
 	u32 flag;
 	u32 sampling_ms;

@@ -594,13 +594,27 @@ static int tz_start(struct devfreq *devfreq)
 
 static int tz_stop(struct devfreq *devfreq)
 {
+	struct devfreq_msm_adreno_tz_data *priv = devfreq->data;
 	int i;
 
 	for (i = 0; adreno_tz_attr_list[i] != NULL; i++)
 		device_remove_file(&devfreq->dev, adreno_tz_attr_list[i]);
 
-	/* leaving the governor and cleaning the pointer to private data */
-	devfreq->data = NULL;
+	if (priv) {
+		priv->bin.total_time = 0;
+		priv->bin.busy_time = 0;
+	}
+
+	/*
+	 * Hand the devfreq instance over in a state the generic
+	 * simple_ondemand governor can use.  KGSL already drives
+	 * update_devfreq() from its own worker while the GPU is active, so
+	 * simple_ondemand's own polling is unnecessary (and would keep
+	 * waking the CPU if the governor is switched while the GPU is
+	 * suspended).
+	 */
+	devfreq->data = &ondemand_data;
+	devfreq->profile->polling_ms = 0;
 	return 0;
 }
 
@@ -673,7 +687,6 @@ static struct devfreq_governor msm_adreno_tz = {
 	.name = "msm-adreno-tz",
 	.get_target_freq = tz_get_target_freq,
 	.event_handler = tz_handler,
-	.flags = DEVFREQ_GOV_FLAG_IMMUTABLE,
 };
 
 int msm_adreno_tz_reinit(struct devfreq *devfreq)
