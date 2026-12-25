@@ -57,8 +57,10 @@ extern const struct iris_firmware_data iris_hfi_gen1_data;
 extern const struct iris_firmware_data iris_hfi_gen2_data;
 extern const struct iris_firmware_data iris_hfi_gen2_vpu2_data;
 extern const struct iris_firmware_data iris_hfi_milos_data;
+extern const struct iris_firmware_data iris_hfi_sm8450_data;
 
 extern const struct iris_platform_data kaanapali_data;
+extern const struct iris_platform_data eliza_data;
 extern const struct iris_platform_data milos_data;
 extern const struct iris_platform_data qcs8300_data;
 extern const struct iris_platform_data sc7280_data;
@@ -249,6 +251,10 @@ struct iris_firmware_data {
 	void (*init_hfi_ops)(struct iris_core *core);
 
 	u32 core_arch;
+	bool no_comv_buffer_count;
+	bool resume_without_payload;
+	bool iris2_enc_recon_buffers;
+	bool drain_without_success_flag;
 
 	const struct platform_inst_fw_cap *inst_fw_caps_dec;
 	u32 inst_fw_caps_dec_size;
@@ -330,6 +336,7 @@ struct iris_platform_data {
 	bool no_aon;
 	bool no_tz_fifo_reset;
 	bool no_opb;
+	bool isolated_arp;
 	u32 max_session_count;
 	/* max number of macroblocks per frame supported */
 	u32 max_core_mbpf;

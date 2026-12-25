@@ -4,10 +4,13 @@ config DRM_MEDIATEK_DPU
 	depends on DRM && OF
 	depends on ARCH_MEDIATEK || COMPILE_TEST
 	select DRM_CLIENT_SELECTION
+	select DRM_DISPLAY_DP_HELPER
+	select DRM_DISPLAY_HELPER
 	select DRM_KMS_HELPER
 	select DRM_GEM_DMA_HELPER
 	select DRM_MIPI_DSI
 	select DRM_PANEL
+	select MFD_SYSCON
 	help
 	  Choose this option for the display pipeline of MediaTek Dimensity
 	  SoCs that split it into overlay (OVL) and display subsystems,

@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/galaxycore,gc2375.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: GalaxyCore GC2375 CMOS image sensor
+
+maintainers:
+  - Denial OS <dev@denialwm.org>
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: galaxycore,gc2375
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  clock-frequency:
+    const: 24000000
+
+  firmware-name:
+    description: Register settings for the GC2375 camera module.
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  avdd-enable-gpios:
+    description: GPIO enabling the module's analogue supply.
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    unevaluatedProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          bus-type:
+            const: 4
+
+          data-lanes:
+            items:
+              - const: 1
+
+          link-frequencies:
+            items:
+              - const: 390000000
+
+        required:
+          - data-lanes
+          - link-frequencies
+
+    required:
+      - endpoint
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - firmware-name
+  - reset-gpios
+  - avdd-enable-gpios
+  - port
+
+unevaluatedProperties: false
+...

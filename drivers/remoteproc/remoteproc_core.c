@@ -1264,6 +1264,17 @@ void rproc_resource_cleanup(struct rproc *rproc)
 }
 EXPORT_SYMBOL(rproc_resource_cleanup);
 
+/*
+ * Sets the state that the sysfs "state" attribute reports and wakes its
+ * pollers, so userspace can wait for a crash or a restart instead of
+ * reading the attribute on a timer.
+ */
+static void rproc_set_state(struct rproc *rproc, int state)
+{
+	rproc->state = state;
+	sysfs_notify(&rproc->dev.kobj, NULL, "state");
+}
+
 static int rproc_start(struct rproc *rproc, const struct firmware *fw)
 {
 	struct resource_table *loaded_table;
@@ -1313,7 +1324,7 @@ static int rproc_start(struct rproc *rproc, const struct firmware *fw)
 		goto stop_rproc;
 	}
 
-	rproc->state = RPROC_RUNNING;
+	rproc_set_state(rproc, RPROC_RUNNING);
 
 	dev_info(dev, "remote processor %s is now up\n", rproc->name);
 
@@ -1357,7 +1368,7 @@ static int __rproc_attach(struct rproc *rproc)
 		goto stop_rproc;
 	}
 
-	rproc->state = RPROC_ATTACHED;
+	rproc_set_state(rproc, RPROC_ATTACHED);
 
 	dev_info(dev, "remote processor %s is now attached\n", rproc->name);
 
@@ -1736,7 +1747,7 @@ static int rproc_stop(struct rproc *rproc, bool crashed)
 
 	rproc_unprepare_subdevices(rproc);
 
-	rproc->state = RPROC_OFFLINE;
+	rproc_set_state(rproc, RPROC_OFFLINE);
 
 	dev_info(dev, "stopped remote processor %s\n", rproc->name);
 
@@ -1774,7 +1785,7 @@ static int __rproc_detach(struct rproc *rproc)
 
 	rproc_unprepare_subdevices(rproc);
 
-	rproc->state = RPROC_DETACHED;
+	rproc_set_state(rproc, RPROC_DETACHED);
 
 	dev_info(dev, "detached remote processor %s\n", rproc->name);
 
@@ -1908,7 +1919,7 @@ static void rproc_crash_handler_work(struct work_struct *work)
 		goto out;
 	}
 
-	rproc->state = RPROC_CRASHED;
+	rproc_set_state(rproc, RPROC_CRASHED);
 	dev_err(dev, "handling crash #%u in %s\n", ++rproc->crash_cnt,
 		rproc->name);
 

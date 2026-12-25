@@ -29,6 +29,7 @@ properties:
     $ref: /schemas/types.yaml#/definitions/string-array
     description: Names of the thermal zones to average.
     minItems: 1
+    maxItems: 8
 
   weights:
     $ref: /schemas/types.yaml#/definitions/uint32-array
@@ -36,17 +37,21 @@ properties:
       Relative weight of each zone in zone-names, in the same order. The
       weights need not add up to any particular total.
     minItems: 1
+    maxItems: 8
 
   io-channels:
     description:
       IIO temperature channels to average with the zones. A channel is read
-      directly, while a zone is read from inside this zone's own read.
+      in each read of this zone, while the zones are read outside it and
+      lag by one poll of this zone.
     minItems: 1
+    maxItems: 8
 
   io-channel-weights:
     $ref: /schemas/types.yaml#/definitions/uint32-array
     description: Relative weight of each channel in io-channels, in the same order.
     minItems: 1
+    maxItems: 8
 
 required:
   - compatible

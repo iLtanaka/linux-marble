@@ -16,6 +16,7 @@
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware/google/gs101-gsa.h>
+#include <linux/io.h>
 #include <linux/mailbox_client.h>
 #include <linux/mailbox/exynos-message.h>
 #include <linux/module.h>
@@ -31,6 +32,11 @@
 #define GSA_CMD_LOAD_AOC_FW_IMG		90
 #define GSA_CMD_AOC_CMD			91
 #define GSA_CMD_UNLOAD_AOC_FW_IMG	92
+#define GSA_CMD_WAKELOCK_ACQUIRE	150
+#define GSA_CMD_WAKELOCK_RELEASE	151
+
+/* GSA stage-2 MPU, in its power domain */
+#define S2MPU_CTRL0			0x0000
 
 /* A reply carries its request's command with this bit set. */
 #define GSA_CMD_RSP			BIT(31)
@@ -68,6 +74,7 @@
 /**
  * struct gs101_gsa - the GSA's driver data.
  * @dev:	the GSA's device.
+ * @s2mpu:	optional stage-2 MPU registers, opened around image loads.
  * @cl:		the mailbox client.
  * @chan:	the mailbox channel.
  * @lock:	one request at a time.
@@ -76,6 +83,7 @@
  */
 struct gs101_gsa {
 	struct device *dev;
+	void __iomem *s2mpu;
 	struct mbox_client cl;
 	struct mbox_chan *chan;
 	struct mutex lock; /* one request at a time */
@@ -196,7 +204,8 @@ int gs101_gsa_aoc_load(struct gs101_gsa *gsa, const void *header,
 {
 	dma_addr_t hdr_dma;
 	void *hdr;
-	u32 args[4];
+	u32 args[4], ctrl0 = 0;
+	bool s2mpu_locked = false;
 	int ret;
 
 	hdr = dma_alloc_coherent(gsa->dev, header_len, &hdr_dma, GFP_KERNEL);
@@ -209,9 +218,32 @@ int gs101_gsa_aoc_load(struct gs101_gsa *gsa, const void *header,
 	args[2] = lower_32_bits(body);
 	args[3] = upper_32_bits(body);
 
+	/*
+	 * Without a hypervisor managing the GSA's S2MPU, open CTRL0 under a
+	 * GSA wakelock so the GSA core can DMA the signed header.
+	 */
+	if (gsa->s2mpu) {
+		ret = gs101_gsa_send(gsa, GSA_CMD_WAKELOCK_ACQUIRE, NULL, 0,
+				     NULL, 0);
+		if (ret < 0)
+			goto out_free;
+		s2mpu_locked = true;
+		ctrl0 = readl(gsa->s2mpu + S2MPU_CTRL0);
+		if (ctrl0)
+			writel(0, gsa->s2mpu + S2MPU_CTRL0);
+	}
+
 	ret = gs101_gsa_send(gsa, GSA_CMD_LOAD_AOC_FW_IMG, args,
 			     ARRAY_SIZE(args), NULL, 0);
 
+	if (s2mpu_locked) {
+		if (ctrl0)
+			writel(ctrl0, gsa->s2mpu + S2MPU_CTRL0);
+		gs101_gsa_send(gsa, GSA_CMD_WAKELOCK_RELEASE, NULL, 0,
+			       NULL, 0);
+	}
+
+out_free:
 	dma_free_coherent(gsa->dev, header_len, hdr, hdr_dma);
 	return ret < 0 ? ret : 0;
 }
@@ -489,6 +521,12 @@ static int gs101_gsa_probe(struct platform_device *pdev)
 	mutex_init(&gsa->lock);
 	init_completion(&gsa->done);
 
+	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "s2mpu")) {
+		gsa->s2mpu = devm_platform_ioremap_resource_byname(pdev, "s2mpu");
+		if (IS_ERR(gsa->s2mpu))
+			return PTR_ERR(gsa->s2mpu);
+	}
+
 	gsa->cl.dev = dev;
 	gsa->cl.rx_callback = gs101_gsa_rx;
 	gsa->cl.knows_txdone = true;
@@ -511,6 +549,7 @@ static void gs101_gsa_remove(struct platform_device *pdev)
 
 static const struct of_device_id gs101_gsa_match[] = {
 	{ .compatible = "google,gs101-gsa" },
+	{ .compatible = "google,gs201-gsa" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, gs101_gsa_match);

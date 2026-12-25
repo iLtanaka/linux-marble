@@ -22,6 +22,7 @@ select:
           - qcom,sdm845-ufshc
           - qcom,sm6115-ufshc
           - qcom,sm6125-ufshc
+          - qcom,sm6225-ufshc
           - qcom,sm6350-ufshc
           - qcom,sm8150-ufshc
   required:
@@ -37,6 +38,7 @@ properties:
           - qcom,sdm845-ufshc
           - qcom,sm6115-ufshc
           - qcom,sm6125-ufshc
+          - qcom,sm6225-ufshc
           - qcom,sm6350-ufshc
           - qcom,sm8150-ufshc
       - const: qcom,ufshc
@@ -68,6 +70,7 @@ allOf:
           contains:
             enum:
               - qcom,sdm845-ufshc
+              - qcom,sm6225-ufshc
               - qcom,sm6350-ufshc
               - qcom,sm8150-ufshc
     then:

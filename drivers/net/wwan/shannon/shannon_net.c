@@ -143,6 +143,47 @@ static_assert(PP_UL_NUM_QUEUES * PP_UL_NUM_DESC * PP_UL_DESC_LEN <= PP_UL_DESC_S
 static_assert(PP_UL_DESC_OFF + PP_UL_DESC_SIZE == PP_UL_BUFF_OFF);
 static_assert(PP_UL_D_RSVD + 8 == PP_UL_DESC_LEN);
 
+/* Offsets within the CP's packet window. Only the normal TX queue is
+ * used, but both queues must be described to firmware at PHONE_START.
+ */
+struct shannon_layout {
+	u32 queues;
+	u32 rx_size;
+	u32 rx_count;
+	u32 tx_base;
+	u32 tx_buffer;
+	u32 tx_stride;
+	u32 tx_count[PP_UL_NUM_QUEUES];
+};
+
+static const struct shannon_layout s5123_layout = {
+	.queues = 1,
+	.rx_size = PP_PKT,
+	.rx_count = PP_DL_NUM_DESC,
+	.tx_base = PP_CP_BASE + PP_UL_CP_OFFSET,
+	.tx_buffer = PP_UL_BUFF_OFF,
+	.tx_stride = PP_UL_Q_BUFF_SIZE,
+	.tx_count = { PP_UL_NUM_DESC, PP_UL_NUM_DESC },
+};
+
+/* S5300 splits the 28 MiB DL window into four queues and follows
+ * it immediately with the 4 MiB UL window. Priority slots are 1 KiB.
+ */
+static const struct shannon_layout s5300_layout = {
+	.queues = 4,
+	.rx_size = 1584,
+	.rx_count = PP_DL_BUFF_SIZE / 4 / 1584,
+	.tx_base = PP_CP_BASE + 0x1c00000,
+	.tx_buffer = 0x90000,
+	.tx_stride = 0x1b8000,
+	.tx_count = { 0x1b8000 / SZ_1K, 0x1b8000 / PP_PKT },
+};
+
+void shannon_net_s5300(struct shannon_pci *sp)
+{
+	sp->layout = &s5300_layout;
+}
+
 struct shannon_net_link {
 	struct shannon_pci *sp;
 	u32 cid;
@@ -161,6 +202,52 @@ static bool shannon_net_csum_ok(u8 status)
 	if (status & (PP_DL_ST_IGNR | PP_DL_ST_IPCSF | PP_DL_ST_TCPCF))
 		return false;
 	return (status & (PP_DL_ST_IPCS | PP_DL_ST_TCPC)) == (PP_DL_ST_IPCS | PP_DL_ST_TCPC);
+}
+
+/* The S5300 also delivers IP packets (including DNS replies) on RAW. */
+bool shannon_net_raw_channel(struct shannon_pci *sp, u8 ch)
+{
+	return sp->layout == &s5300_layout && ch > SHANNON_CH_DATA0 &&
+	       ch <= SHANNON_CH_DATA0 + SHANNON_MAX_CID;
+}
+
+/* Called from the IPC worker for a complete frame on a data channel. */
+void shannon_net_raw_rx(struct shannon_pci *sp, u8 ch, struct sk_buff *skb)
+{
+	struct net_device *ndev;
+
+	rcu_read_lock_bh();
+	ndev = rcu_dereference_bh(sp->pp_links[ch - SHANNON_CH_DATA0]);
+	if (!ndev || !netif_running(ndev))
+		goto drop;
+
+	if (!skb->len || skb->len > READ_ONCE(ndev->mtu))
+		goto error;
+	switch (skb->data[0] >> 4) {
+	case 4:
+		skb->protocol = htons(ETH_P_IP);
+		break;
+	case 6:
+		skb->protocol = htons(ETH_P_IPV6);
+		break;
+	default:
+		goto error;
+	}
+
+	/* RAW has no checksum metadata. Leave validation to the stack. */
+	skb->dev = ndev;
+	skb_reset_mac_header(skb);
+	skb_reset_network_header(skb);
+	dev_sw_netstats_rx_add(ndev, skb->len);
+	netif_rx(skb);
+	rcu_read_unlock_bh();
+	return;
+
+error:
+	DEV_STATS_INC(ndev, rx_errors);
+drop:
+	rcu_read_unlock_bh();
+	kfree_skb(skb);
 }
 
 /* One downlink descriptor: its packet goes to the link of its channel. */
@@ -182,7 +269,8 @@ static void shannon_net_rx_one(struct shannon_pci *sp, void __iomem *desc)
 		sp->pp_dl_nolink++;
 		return;
 	}
-	if (!len || len > PP_PKT || off >= PP_DL_BUFF_SIZE || off + len > PP_DL_BUFF_SIZE) {
+	if (!len || len > sp->layout->rx_size || off >= PP_DL_BUFF_SIZE ||
+	    off + len > PP_DL_BUFF_SIZE) {
 		dev_err_ratelimited(&sp->pdev->dev, "downlink: bad descriptor %#llx %#llx\n",
 				    w0, w1);
 		sp->pp_dl_bad++;
@@ -224,31 +312,36 @@ static void shannon_net_rx_one(struct shannon_pci *sp, void __iomem *desc)
 static int shannon_net_poll(struct napi_struct *napi, int budget)
 {
 	struct shannon_pci *sp = container_of(napi, struct shannon_pci, pp_napi);
-	void __iomem *q = sp->pp_dl + PP_DL_Q0;
-	u32 done = sp->pp_dl_done;
-	u32 rear = readl(q + PP_Q_REAR);
+	const struct shannon_layout *layout = sp->layout;
+	u32 count = layout->rx_count;
+	u32 pass;
 	int n = 0;
 
-	if (rear >= PP_DL_NUM_DESC) {
-		dev_err_ratelimited(&sp->pdev->dev, "downlink: rear_ptr %u out of range\n", rear);
-		sp->pp_dl_bad_rear++;
-		napi_complete(napi);
-		return 0;
-	}
-
 	rcu_read_lock();
-	while (n < budget && done != rear) {
-		shannon_net_rx_one(sp, sp->pp_dl + PP_DL_DESC_OFF + done * PP_DL_DESC_LEN);
-		done = pp_next(done, 1, PP_DL_NUM_DESC);
-		n++;
+	for (pass = 0; pass < layout->queues && n < budget; pass++) {
+		u32 qi = sp->pp_next_queue;
+		void __iomem *q = sp->pp_dl + PP_DL_Q0 + qi * PP_Q_INFO_LEN;
+		void __iomem *desc = sp->pp_dl + PP_DL_DESC_OFF;
+		u32 done = sp->pp_dl_done[qi];
+		u32 rear = readl(q + PP_Q_REAR);
+
+		sp->pp_next_queue = (qi + 1) % layout->queues;
+		if (rear >= count) {
+			sp->pp_dl_bad_rear++;
+			continue;
+		}
+		if (done == rear)
+			continue;
+		while (n < budget && done != rear) {
+			shannon_net_rx_one(sp, desc + (qi * count + done) * PP_DL_DESC_LEN);
+			done = pp_next(done, 1, count);
+			n++;
+		}
+		sp->pp_dl_done[qi] = done;
+		writel(pp_next(done, count - 1, count), q + PP_Q_FORE);
 	}
 	rcu_read_unlock();
 
-	if (n) {
-		sp->pp_dl_done = done;
-		/* every slot but the one before done is the CP's again */
-		writel(pp_next(done, PP_DL_NUM_DESC - 1, PP_DL_NUM_DESC), q + PP_Q_FORE);
-	}
 	if (n < budget)
 		napi_complete_done(napi, n);
 	return n;
@@ -264,7 +357,7 @@ void shannon_net_kick(struct shannon_pci *sp)
 
 static void __iomem *pp_ul_desc(struct shannon_pci *sp, u32 qi, u32 i)
 {
-	return sp->pp_ul + PP_UL_DESC_OFF + (qi * PP_UL_NUM_DESC + i) * PP_UL_DESC_LEN;
+	return sp->pp_ul + PP_UL_DESC_OFF + (qi * sp->layout->tx_count[0] + i) * PP_UL_DESC_LEN;
 }
 
 /* The free slots of uplink queue QI, with pp_ul_lock held; -1: CP gone bad */
@@ -274,9 +367,9 @@ static int shannon_net_ul_space(struct shannon_pci *sp, u32 qi)
 	u32 rear = readl(q + PP_Q_REAR);
 	u32 done = sp->pp_ul_done[qi];
 
-	if (rear >= PP_UL_NUM_DESC)
+	if (rear >= sp->layout->tx_count[qi])
 		return -1;
-	return pp_next(rear, PP_UL_NUM_DESC - 1 - done, PP_UL_NUM_DESC);
+	return pp_next(rear, sp->layout->tx_count[qi] - 1 - done, sp->layout->tx_count[qi]);
 }
 
 static void shannon_net_wake_links(struct shannon_pci *sp, bool carrier)
@@ -303,12 +396,12 @@ static void shannon_net_wake_links(struct shannon_pci *sp, bool carrier)
 static void shannon_net_ul_mark_end(struct shannon_pci *sp, u32 qi, u32 i)
 {
 	writel_relaxed(PP_UL_LAST,
-		       pp_ul_desc(sp, qi, i % PP_UL_NUM_DESC) + PP_UL_D_LAST);
+		       pp_ul_desc(sp, qi, i % sp->layout->tx_count[qi]) + PP_UL_D_LAST);
 }
 
 static void shannon_net_ul_mark_ends(struct shannon_pci *sp, u32 qi, u32 fore, u32 done)
 {
-	u32 count = pp_next(done, PP_UL_NUM_DESC - fore, PP_UL_NUM_DESC);
+	u32 count = pp_next(done, sp->layout->tx_count[qi] - fore, sp->layout->tx_count[qi]);
 	u32 k;
 
 	for (k = sp->pp_ul_quota; k < count; k += sp->pp_ul_quota)
@@ -418,18 +511,18 @@ static netdev_tx_t shannon_net_xmit(struct sk_buff *skb, struct net_device *ndev
 	}
 
 	done = sp->pp_ul_done[qi];
-	memcpy_toio(sp->pp_ul + PP_UL_BUFF_OFF + qi * PP_UL_Q_BUFF_SIZE + done * PP_PKT,
+	memcpy_toio(sp->pp_ul + sp->layout->tx_buffer + qi * sp->layout->tx_stride + done * PP_PKT,
 		    skb->data, len);
 	desc = pp_ul_desc(sp, qi, done);
 	writel_relaxed(FIELD_PREP(PP_UL_SIZE, len + PP_UL_PAD), desc + PP_UL_D_DATA);
 	writel_relaxed(FIELD_PREP(PP_UL_SIZE, len + PP_UL_PAD), desc + PP_UL_D_TOTAL);
-	writeq_relaxed(PP_CP_BASE + PP_UL_CP_OFFSET + PP_UL_BUFF_OFF +
-		       qi * PP_UL_Q_BUFF_SIZE + (u64)done * PP_PKT, desc + PP_UL_D_ADDR);
+	writeq_relaxed(sp->layout->tx_base + sp->layout->tx_buffer +
+		       qi * sp->layout->tx_stride + (u64)done * PP_PKT, desc + PP_UL_D_ADDR);
 	writel_relaxed(0, desc + PP_UL_D_LAST);
 	writel_relaxed(FIELD_PREP(PP_UL_LCID, SHANNON_CH_DATA0 + link->cid),
 		       desc + PP_UL_D_CTRL);
 	writeq_relaxed(0, desc + PP_UL_D_RSVD);
-	sp->pp_ul_done[qi] = pp_next(done, 1, PP_UL_NUM_DESC);
+	sp->pp_ul_done[qi] = pp_next(done, 1, sp->layout->tx_count[qi]);
 	if (space == 1) {
 		netif_stop_queue(ndev);
 		sp->pp_ul_stops++;
@@ -553,7 +646,9 @@ static int shannon_net_pktproc_show(struct seq_file *s, void *unused)
 	unsigned long stops, bad_rear;
 	u32 quota;
 
-	shannon_net_show_queue(s, "downlink", sp->pp_dl + PP_DL_Q0, READ_ONCE(sp->pp_dl_done));
+	for (qi = 0; qi < sp->layout->queues; qi++)
+		shannon_net_show_queue(s, "downlink", sp->pp_dl + PP_DL_Q0 + qi * PP_Q_INFO_LEN,
+				       READ_ONCE(sp->pp_dl_done[qi]));
 	seq_printf(s, "  no link %lu, bad descriptors %lu, bad rear %lu\n",
 		   READ_ONCE(sp->pp_dl_nolink), READ_ONCE(sp->pp_dl_bad),
 		   READ_ONCE(sp->pp_dl_bad_rear));
@@ -653,6 +748,7 @@ int shannon_net_map(struct shannon_pci *sp)
 	sp->pp_ul = devm_ioremap_wc(dev, res.start, PP_UL_BUFF_OFF + PP_UL_BUFF_SIZE);
 	if (!sp->pp_ul)
 		return -ENOMEM;
+	sp->layout = &s5123_layout;
 	return shannon_net_setup_links(sp);
 }
 
@@ -660,37 +756,41 @@ int shannon_net_map(struct shannon_pci *sp)
 void shannon_net_init_start(struct shannon_pci *sp)
 {
 	void __iomem *dl = sp->pp_dl;
-	void __iomem *q = dl + PP_DL_Q0;
-	u32 i;
+	const struct shannon_layout *layout = sp->layout;
+	u32 count = layout->rx_count;
+	u32 qi, i;
 
-	/* a restart without a crash before it */
 	shannon_net_stop(sp);
-
 	memset_io(dl, 0, PP_DL_DESC_OFF);
-	for (i = 0; i < PP_DL_NUM_DESC; i++) {
-		u64 ctrl = 0;
+	sp->pp_next_queue = 0;
+	for (qi = 0; qi < layout->queues; qi++) {
+		void __iomem *q = dl + PP_DL_Q0 + qi * PP_Q_INFO_LEN;
+		u32 desc = PP_DL_DESC_OFF + qi * count * PP_DL_DESC_LEN;
+		u32 base = PP_CP_BASE + PP_DL_BUFF_OFF + qi * (PP_DL_BUFF_SIZE / layout->queues);
 
-		if (i == 0)
-			ctrl |= PP_DL_CTRL_HEAD;
-		if (i == PP_DL_NUM_DESC - 1)
-			ctrl |= PP_DL_CTRL_RINGEND;
-		writeq(FIELD_PREP(PP_DL_ADDR, PP_CP_BASE + PP_DL_BUFF_OFF + (u64)i * PP_PKT) |
-		       FIELD_PREP(PP_DL_CTRL, ctrl),
-		       dl + PP_DL_DESC_OFF + i * PP_DL_DESC_LEN);
-		writeq(0, dl + PP_DL_DESC_OFF + i * PP_DL_DESC_LEN + 8);
+		for (i = 0; i < count; i++) {
+			void __iomem *slot = dl + desc + i * PP_DL_DESC_LEN;
+			u64 ctrl = 0;
+
+			if (!i)
+				ctrl |= PP_DL_CTRL_HEAD;
+			if (i == count - 1)
+				ctrl |= PP_DL_CTRL_RINGEND;
+			writeq(FIELD_PREP(PP_DL_ADDR, base + i * layout->rx_size) |
+			       FIELD_PREP(PP_DL_CTRL, ctrl), slot);
+			writeq(0, slot + 8);
+		}
+		writel(PP_CP_BASE + desc, q + PP_Q_DESC);
+		writel(count, q + PP_Q_NUM);
+		writel(base, q + PP_Q_BUFF);
+		writel(count - 1, q + PP_Q_FORE);
+		writel(0, q + PP_Q_REAR);
+		sp->pp_dl_done[qi] = 0;
 	}
-	writel(PP_CP_BASE + PP_DL_DESC_OFF, q + PP_Q_DESC);
-	writel(PP_DL_NUM_DESC, q + PP_Q_NUM);
-	writel(PP_CP_BASE + PP_DL_BUFF_OFF, q + PP_Q_BUFF);
-	/* every slot is the CP's to fill */
-	writel(PP_DL_NUM_DESC - 1, q + PP_Q_FORE);
-	writel(0, q + PP_Q_REAR);
-	sp->pp_dl_done = 0;
-	/* the first word last: it makes the queue valid */
 	wmb();
-	writel(FIELD_PREP(PP_DL_NUM_QUEUES, 1) |
+	writel(FIELD_PREP(PP_DL_NUM_QUEUES, layout->queues) |
 	       FIELD_PREP(PP_DL_DESC_MODE, PP_DL_MODE_SKTBUF) |
-	       FIELD_PREP(PP_DL_MAX_PKT, PP_PKT), dl);
+	       FIELD_PREP(PP_DL_MAX_PKT, layout->rx_size), dl);
 
 	/* the uplink info: the AP's word; the CP writes the rest */
 	memset_io(sp->pp_ul, 0, PP_UL_DESC_OFF);
@@ -707,6 +807,7 @@ void shannon_net_init_start(struct shannon_pci *sp)
 void shannon_net_phone_start(struct shannon_pci *sp)
 {
 	void __iomem *ul = sp->pp_ul;
+	const struct shannon_layout *layout = sp->layout;
 	u32 cp_caps = readl(sp->shm + SHM_CAP + 4);
 	u32 word0, quota, i;
 
@@ -725,14 +826,14 @@ void shannon_net_phone_start(struct shannon_pci *sp)
 	}
 	sp->pp_ul_quota = quota;
 
-	memset_io(ul + PP_UL_DESC_OFF, 0, PP_UL_DESC_SIZE);
+	memset_io(ul + PP_UL_DESC_OFF, 0, layout->tx_buffer - PP_UL_DESC_OFF);
 	for (i = 0; i < PP_UL_NUM_QUEUES; i++) {
 		void __iomem *q = ul + PP_UL_Q0 + i * PP_Q_INFO_LEN;
 
-		writel(PP_CP_BASE + PP_UL_CP_OFFSET + PP_UL_DESC_OFF +
-		       i * PP_UL_NUM_DESC * PP_UL_DESC_LEN, q + PP_Q_DESC);
-		writel(PP_UL_NUM_DESC, q + PP_Q_NUM);
-		writel(PP_CP_BASE + PP_UL_CP_OFFSET + PP_UL_BUFF_OFF + i * PP_UL_Q_BUFF_SIZE,
+		writel(layout->tx_base + PP_UL_DESC_OFF +
+		       i * layout->tx_count[0] * PP_UL_DESC_LEN, q + PP_Q_DESC);
+		writel(layout->tx_count[i], q + PP_Q_NUM);
+		writel(layout->tx_base + layout->tx_buffer + i * layout->tx_stride,
 		       q + PP_Q_BUFF);
 		writel(0, q + PP_Q_FORE);
 		writel(0, q + PP_Q_REAR);
@@ -756,8 +857,9 @@ void shannon_net_phone_start(struct shannon_pci *sp)
 	local_bh_enable();
 	shannon_net_wake_links(sp, true);
 
-	pci_info(sp->pdev, "data: caps AP %#x CP %#x, downlink %u, uplink %u x %u, %s ends batches, quota %u\n",
-		 SHANNON_AP_CAPS, cp_caps, PP_DL_NUM_DESC, PP_UL_NUM_QUEUES, PP_UL_NUM_DESC,
+	pci_info(sp->pdev, "data: caps AP %#x CP %#x, downlink %u per queue, uplink %u/%u, %s ends batches, quota %u\n",
+		 SHANNON_AP_CAPS, cp_caps, layout->rx_count,
+		 layout->tx_count[0], layout->tx_count[1],
 		 sp->pp_ul_end_by_cp ? "CP" : "AP", quota);
 }
 

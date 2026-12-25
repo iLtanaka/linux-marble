@@ -16,6 +16,7 @@ properties:
     enum:
       - qcom,sc7180-dpu
       - qcom,sm6125-dpu
+      - qcom,sm6225-dpu
       - qcom,sm6350-dpu
       - qcom,sm6375-dpu
 
@@ -66,6 +67,7 @@ allOf:
         compatible:
           enum:
             - qcom,sm6375-dpu
+            - qcom,sm6225-dpu
             - qcom,sm6125-dpu
 
     then:

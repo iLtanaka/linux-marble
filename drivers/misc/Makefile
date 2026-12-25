@@ -75,3 +75,4 @@ obj-$(CONFIG_INTEL_SSEI)	+= issei/
 obj-$(CONFIG_OPLUS_UFF_FP) += oplus-uff-fp.o
 obj-$(CONFIG_TEE_FP) += tee-fp.o
 obj-$(CONFIG_MI_HARDWARE_ID) += hwid/
+obj-$(CONFIG_FPC_QSEE) += fpc-qsee.o

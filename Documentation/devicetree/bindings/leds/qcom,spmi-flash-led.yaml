@@ -46,6 +46,12 @@ patternProperties:
       flash LED channels' output.
 
     properties:
+      qcom,no-external-strobe:
+        type: boolean
+        description:
+          The LED is wired for PMIC software triggering only and has no
+          external strobe input.
+
       led-sources:
         description:
           The HW indices of the flash LED channels that connect to the

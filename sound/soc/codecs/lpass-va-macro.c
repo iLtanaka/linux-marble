@@ -538,6 +538,8 @@ static int va_macro_put_dec_enum(struct snd_kcontrol *kcontrol,
 	u16 mic_sel_reg;
 
 	val = ucontrol->value.enumerated.item[0];
+	if (val >= e->items)
+		return -EINVAL;
 
 	switch (e->reg) {
 	case CDC_VA_INP_MUX_ADC_MUX0_CFG0:
@@ -558,10 +560,14 @@ static int va_macro_put_dec_enum(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 	}
 
-	if (val != 0)
+	if (val != 0) {
+		u8 sel = e->shift_l ? CDC_VA_TX_PATH_ADC_DMIC_SEL_DMIC :
+				      CDC_VA_TX_PATH_ADC_DMIC_SEL_ADC;
+
 		snd_soc_component_update_bits(component, mic_sel_reg,
 					      CDC_VA_TX_PATH_ADC_DMIC_SEL_MASK,
-					      CDC_VA_TX_PATH_ADC_DMIC_SEL_DMIC);
+					      sel);
+	}
 
 	return snd_soc_dapm_put_enum_double(kcontrol, ucontrol);
 }
@@ -742,6 +748,15 @@ static int va_macro_enable_dmic(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+static bool va_macro_is_smic_enabled(struct snd_soc_component *comp,
+				     unsigned int decimator)
+{
+	u16 adc_mux_reg = CDC_VA_INP_MUX_ADC_MUX0_CFG1 +
+			  VA_MACRO_ADC_MUX_CFG_OFFSET * decimator;
+
+	return !!(snd_soc_component_read(comp, adc_mux_reg) & BIT(0));
+}
+
 static int va_macro_enable_dec(struct snd_soc_dapm_widget *w,
 			       struct snd_kcontrol *kcontrol, int event)
 {
@@ -776,36 +791,38 @@ static int va_macro_enable_dec(struct snd_soc_dapm_widget *w,
 		snd_soc_component_update_bits(comp, tx_vol_ctl_reg,
 					      CDC_VA_TX_PATH_CLK_EN_MASK,
 					      CDC_VA_TX_PATH_CLK_EN);
-		snd_soc_component_update_bits(comp, hpf_gate_reg,
-					      CDC_VA_TX_HPF_ZERO_GATE_MASK,
-					      CDC_VA_TX_HPF_ZERO_GATE);
-
-		usleep_range(1000, 1010);
-		hpf_cut_off_freq = (snd_soc_component_read(comp, dec_cfg_reg) &
-				    TX_HPF_CUT_OFF_FREQ_MASK) >> 5;
-
-		if (hpf_cut_off_freq != CF_MIN_3DB_150HZ) {
-			snd_soc_component_update_bits(comp, dec_cfg_reg,
-						      TX_HPF_CUT_OFF_FREQ_MASK,
-						      CF_MIN_3DB_150HZ << 5);
-
+		if (!va_macro_is_smic_enabled(comp, decimator)) {
 			snd_soc_component_update_bits(comp, hpf_gate_reg,
-				      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_MASK,
-				      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_REQ);
+						      CDC_VA_TX_HPF_ZERO_GATE_MASK,
+						      CDC_VA_TX_HPF_ZERO_GATE);
 
-			/*
-			 * Minimum 1 clk cycle delay is required as per HW spec
-			 */
 			usleep_range(1000, 1010);
+			hpf_cut_off_freq = (snd_soc_component_read(comp, dec_cfg_reg) &
+					    TX_HPF_CUT_OFF_FREQ_MASK) >> 5;
 
-			snd_soc_component_update_bits(comp,
-				hpf_gate_reg,
-				CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_MASK,
-				0x0);
+			if (hpf_cut_off_freq != CF_MIN_3DB_150HZ) {
+				snd_soc_component_update_bits(comp, dec_cfg_reg,
+							      TX_HPF_CUT_OFF_FREQ_MASK,
+							      CF_MIN_3DB_150HZ << 5);
+
+				snd_soc_component_update_bits(comp,
+							      hpf_gate_reg,
+							      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_MASK,
+							      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_REQ);
+
+				/*
+				 * Minimum 1 clk cycle delay is required as per HW spec
+				 */
+				usleep_range(1000, 1010);
+
+				snd_soc_component_update_bits(comp,
+							      hpf_gate_reg,
+							      CDC_VA_TX_HPF_CUTOFF_FREQ_CHANGE_MASK,
+							      0x0);
+			}
+
+			usleep_range(1000, 1010);
 		}
-
-
-		usleep_range(1000, 1010);
 		snd_soc_component_update_bits(comp, hpf_gate_reg,
 					      CDC_VA_TX_HPF_ZERO_GATE_MASK,
 					      CDC_VA_TX_HPF_ZERO_NO_GATE);
@@ -1055,6 +1072,40 @@ static const struct snd_kcontrol_new va_dmic3_mux = SOC_DAPM_ENUM_EXT("va_dmic3"
 			 va_dmic3_enum, snd_soc_dapm_get_enum_double,
 			 va_macro_put_dec_enum);
 
+static const char * const smic_mux_text[] = {
+	"ZERO", "SWR_MIC0", "SWR_MIC1", "SWR_MIC2", "SWR_MIC3",
+	"SWR_MIC4", "SWR_MIC5", "SWR_MIC6", "SWR_MIC7",
+	"SWR_MIC8", "SWR_MIC9", "SWR_MIC10", "SWR_MIC11"
+};
+
+static SOC_ENUM_SINGLE_DECL(va_smic0_enum, CDC_VA_INP_MUX_ADC_MUX0_CFG0,
+			0, smic_mux_text);
+
+static SOC_ENUM_SINGLE_DECL(va_smic1_enum, CDC_VA_INP_MUX_ADC_MUX1_CFG0,
+			0, smic_mux_text);
+
+static SOC_ENUM_SINGLE_DECL(va_smic2_enum, CDC_VA_INP_MUX_ADC_MUX2_CFG0,
+			0, smic_mux_text);
+
+static SOC_ENUM_SINGLE_DECL(va_smic3_enum, CDC_VA_INP_MUX_ADC_MUX3_CFG0,
+			0, smic_mux_text);
+
+static const struct snd_kcontrol_new va_smic0_mux = SOC_DAPM_ENUM_EXT("va_smic0",
+			 va_smic0_enum, snd_soc_dapm_get_enum_double,
+			 va_macro_put_dec_enum);
+
+static const struct snd_kcontrol_new va_smic1_mux = SOC_DAPM_ENUM_EXT("va_smic1",
+			 va_smic1_enum, snd_soc_dapm_get_enum_double,
+			 va_macro_put_dec_enum);
+
+static const struct snd_kcontrol_new va_smic2_mux = SOC_DAPM_ENUM_EXT("va_smic2",
+			 va_smic2_enum, snd_soc_dapm_get_enum_double,
+			 va_macro_put_dec_enum);
+
+static const struct snd_kcontrol_new va_smic3_mux = SOC_DAPM_ENUM_EXT("va_smic3",
+			 va_smic3_enum, snd_soc_dapm_get_enum_double,
+			 va_macro_put_dec_enum);
+
 static const struct snd_kcontrol_new va_aif1_cap_mixer[] = {
 	SOC_SINGLE_EXT("DEC0", SND_SOC_NOPM, VA_MACRO_DEC0, 1, 0,
 			va_macro_tx_mixer_get, va_macro_tx_mixer_put),
@@ -1139,6 +1190,24 @@ static const struct snd_soc_dapm_widget va_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_MUX("VA DMIC MUX2", SND_SOC_NOPM, 0, 0, &va_dmic2_mux),
 	SND_SOC_DAPM_MUX("VA DMIC MUX3", SND_SOC_NOPM, 0, 0, &va_dmic3_mux),
 
+	SND_SOC_DAPM_MUX("VA SMIC MUX0", SND_SOC_NOPM, 0, 0, &va_smic0_mux),
+	SND_SOC_DAPM_MUX("VA SMIC MUX1", SND_SOC_NOPM, 0, 0, &va_smic1_mux),
+	SND_SOC_DAPM_MUX("VA SMIC MUX2", SND_SOC_NOPM, 0, 0, &va_smic2_mux),
+	SND_SOC_DAPM_MUX("VA SMIC MUX3", SND_SOC_NOPM, 0, 0, &va_smic3_mux),
+
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT0"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT1"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT2"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT3"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT4"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT5"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT6"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT7"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT8"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT9"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT10"),
+	SND_SOC_DAPM_INPUT("VA SWR_INPUT11"),
+
 	SND_SOC_DAPM_REGULATOR_SUPPLY("vdd-micb", 0, 0),
 	SND_SOC_DAPM_INPUT("DMIC0 Pin"),
 	SND_SOC_DAPM_INPUT("DMIC1 Pin"),
@@ -1217,9 +1286,31 @@ static const struct snd_soc_dapm_widget va_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_SUPPLY_S("VA_MCLK", -1, SND_SOC_NOPM, 0, 0,
 			      va_macro_mclk_event,
 			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+
+	/*
+	 * DMIC clocks are generated here but also feed the TX macro DMIC
+	 * inputs; boards route "TX DMICn" to these supplies.
+	 */
+	SND_SOC_DAPM_SUPPLY("VA DMIC01 CLK", SND_SOC_NOPM, 0, 0,
+			    va_macro_enable_dmic,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("VA DMIC23 CLK", SND_SOC_NOPM, 2, 0,
+			    va_macro_enable_dmic,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("VA DMIC45 CLK", SND_SOC_NOPM, 4, 0,
+			    va_macro_enable_dmic,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("VA DMIC67 CLK", SND_SOC_NOPM, 6, 0,
+			    va_macro_enable_dmic,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 };
 
 static const struct snd_soc_dapm_route va_audio_map[] = {
+	{"VA DMIC01 CLK", NULL, "VA_MCLK"},
+	{"VA DMIC23 CLK", NULL, "VA_MCLK"},
+	{"VA DMIC45 CLK", NULL, "VA_MCLK"},
+	{"VA DMIC67 CLK", NULL, "VA_MCLK"},
+
 	{"VA_AIF1 CAP", NULL, "VA_MCLK"},
 	{"VA_AIF2 CAP", NULL, "VA_MCLK"},
 	{"VA_AIF3 CAP", NULL, "VA_MCLK"},
@@ -1291,6 +1382,62 @@ static const struct snd_soc_dapm_route va_audio_map[] = {
 	{ "VA DMIC5", NULL, "DMIC5 Pin" },
 	{ "VA DMIC6", NULL, "DMIC6 Pin" },
 	{ "VA DMIC7", NULL, "DMIC7 Pin" },
+
+	{"VA DEC0 MUX", "SWR_MIC", "VA SMIC MUX0"},
+	{"VA SMIC MUX0", "SWR_MIC0", "VA SWR_INPUT0"},
+	{"VA SMIC MUX0", "SWR_MIC1", "VA SWR_INPUT1"},
+	{"VA SMIC MUX0", "SWR_MIC2", "VA SWR_INPUT2"},
+	{"VA SMIC MUX0", "SWR_MIC3", "VA SWR_INPUT3"},
+	{"VA SMIC MUX0", "SWR_MIC4", "VA SWR_INPUT4"},
+	{"VA SMIC MUX0", "SWR_MIC5", "VA SWR_INPUT5"},
+	{"VA SMIC MUX0", "SWR_MIC6", "VA SWR_INPUT6"},
+	{"VA SMIC MUX0", "SWR_MIC7", "VA SWR_INPUT7"},
+	{"VA SMIC MUX0", "SWR_MIC8", "VA SWR_INPUT8"},
+	{"VA SMIC MUX0", "SWR_MIC9", "VA SWR_INPUT9"},
+	{"VA SMIC MUX0", "SWR_MIC10", "VA SWR_INPUT10"},
+	{"VA SMIC MUX0", "SWR_MIC11", "VA SWR_INPUT11"},
+
+	{"VA DEC1 MUX", "SWR_MIC", "VA SMIC MUX1"},
+	{"VA SMIC MUX1", "SWR_MIC0", "VA SWR_INPUT0"},
+	{"VA SMIC MUX1", "SWR_MIC1", "VA SWR_INPUT1"},
+	{"VA SMIC MUX1", "SWR_MIC2", "VA SWR_INPUT2"},
+	{"VA SMIC MUX1", "SWR_MIC3", "VA SWR_INPUT3"},
+	{"VA SMIC MUX1", "SWR_MIC4", "VA SWR_INPUT4"},
+	{"VA SMIC MUX1", "SWR_MIC5", "VA SWR_INPUT5"},
+	{"VA SMIC MUX1", "SWR_MIC6", "VA SWR_INPUT6"},
+	{"VA SMIC MUX1", "SWR_MIC7", "VA SWR_INPUT7"},
+	{"VA SMIC MUX1", "SWR_MIC8", "VA SWR_INPUT8"},
+	{"VA SMIC MUX1", "SWR_MIC9", "VA SWR_INPUT9"},
+	{"VA SMIC MUX1", "SWR_MIC10", "VA SWR_INPUT10"},
+	{"VA SMIC MUX1", "SWR_MIC11", "VA SWR_INPUT11"},
+
+	{"VA DEC2 MUX", "SWR_MIC", "VA SMIC MUX2"},
+	{"VA SMIC MUX2", "SWR_MIC0", "VA SWR_INPUT0"},
+	{"VA SMIC MUX2", "SWR_MIC1", "VA SWR_INPUT1"},
+	{"VA SMIC MUX2", "SWR_MIC2", "VA SWR_INPUT2"},
+	{"VA SMIC MUX2", "SWR_MIC3", "VA SWR_INPUT3"},
+	{"VA SMIC MUX2", "SWR_MIC4", "VA SWR_INPUT4"},
+	{"VA SMIC MUX2", "SWR_MIC5", "VA SWR_INPUT5"},
+	{"VA SMIC MUX2", "SWR_MIC6", "VA SWR_INPUT6"},
+	{"VA SMIC MUX2", "SWR_MIC7", "VA SWR_INPUT7"},
+	{"VA SMIC MUX2", "SWR_MIC8", "VA SWR_INPUT8"},
+	{"VA SMIC MUX2", "SWR_MIC9", "VA SWR_INPUT9"},
+	{"VA SMIC MUX2", "SWR_MIC10", "VA SWR_INPUT10"},
+	{"VA SMIC MUX2", "SWR_MIC11", "VA SWR_INPUT11"},
+
+	{"VA DEC3 MUX", "SWR_MIC", "VA SMIC MUX3"},
+	{"VA SMIC MUX3", "SWR_MIC0", "VA SWR_INPUT0"},
+	{"VA SMIC MUX3", "SWR_MIC1", "VA SWR_INPUT1"},
+	{"VA SMIC MUX3", "SWR_MIC2", "VA SWR_INPUT2"},
+	{"VA SMIC MUX3", "SWR_MIC3", "VA SWR_INPUT3"},
+	{"VA SMIC MUX3", "SWR_MIC4", "VA SWR_INPUT4"},
+	{"VA SMIC MUX3", "SWR_MIC5", "VA SWR_INPUT5"},
+	{"VA SMIC MUX3", "SWR_MIC6", "VA SWR_INPUT6"},
+	{"VA SMIC MUX3", "SWR_MIC7", "VA SWR_INPUT7"},
+	{"VA SMIC MUX3", "SWR_MIC8", "VA SWR_INPUT8"},
+	{"VA SMIC MUX3", "SWR_MIC9", "VA SWR_INPUT9"},
+	{"VA SMIC MUX3", "SWR_MIC10", "VA SWR_INPUT10"},
+	{"VA SMIC MUX3", "SWR_MIC11", "VA SWR_INPUT11"},
 };
 
 static const char * const dec_mode_mux_text[] = {
@@ -1508,6 +1655,10 @@ static int va_macro_set_lpass_codec_version(struct va_macro *va)
 		case 0:
 			version = LPASS_CODEC_VERSION_2_0;
 			break;
+		case 1:
+		case 2:
+			version = LPASS_CODEC_VERSION_2_1;
+			break;
 		case 5:
 			version = LPASS_CODEC_VERSION_2_5;
 			break;
@@ -1621,12 +1772,8 @@ static int va_macro_probe(struct platform_device *pdev)
 			goto err;
 	}
 
-	ret = devm_pm_clk_create(dev);
+	ret = lpass_macro_pm_clks_init(dev);
 	if (ret)
-		goto err;
-
-	ret = of_pm_clk_add_clks(dev);
-	if (ret < 0)
 		goto err;
 
 	pm_runtime_set_autosuspend_delay(dev, 100);
@@ -1716,6 +1863,13 @@ static void va_macro_remove(struct platform_device *pdev)
 	lpass_macro_pds_exit(va->pds);
 }
 
+static int va_macro_set_clocks(struct va_macro *va, bool enable)
+{
+	struct clk *clks[] = { va->macro, va->dcodec, va->mclk, va->npl };
+
+	return lpass_macro_pm_clks_set(va->dev, clks, ARRAY_SIZE(clks), enable);
+}
+
 static int va_macro_runtime_suspend(struct device *dev)
 {
 	struct va_macro *va = dev_get_drvdata(dev);
@@ -1723,7 +1877,7 @@ static int va_macro_runtime_suspend(struct device *dev)
 
 	regcache_cache_only(va->regmap, true);
 
-	ret = pm_clk_suspend(dev);
+	ret = va_macro_set_clocks(va, false);
 	if (ret) {
 		regcache_cache_only(va->regmap, false);
 		return ret;
@@ -1739,7 +1893,7 @@ static int va_macro_runtime_resume(struct device *dev)
 	struct va_macro *va = dev_get_drvdata(dev);
 	int ret, sret;
 
-	ret = pm_clk_resume(dev);
+	ret = va_macro_set_clocks(va, true);
 	if (ret) {
 		regcache_cache_only(va->regmap, true);
 		regcache_mark_dirty(va->regmap);
@@ -1752,7 +1906,7 @@ static int va_macro_runtime_resume(struct device *dev)
 	if (ret) {
 		regcache_cache_only(va->regmap, true);
 		regcache_mark_dirty(va->regmap);
-		sret = pm_clk_suspend(dev);
+		sret = va_macro_set_clocks(va, false);
 		if (sret)
 			dev_err(va->dev,
 				"failed to suspend clocks after regcache sync failure: %d\n",
@@ -1765,6 +1919,7 @@ static int va_macro_runtime_resume(struct device *dev)
 
 
 static const struct dev_pm_ops va_macro_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	RUNTIME_PM_OPS(va_macro_runtime_suspend, va_macro_runtime_resume, NULL)
 };
 

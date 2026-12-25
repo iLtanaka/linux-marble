@@ -103,13 +103,15 @@ properties:
     additionalProperties: false
 
     properties:
+      compatible:
+        const: qcom,sm8450-iris-cp-nonpixel
       iommus:
         maxItems: 1
       iommu-ranges:
         maxItems: 1
+      dma-noncoherent: true
     required:
       - iommus
-      - iommu-ranges
 
   secure-pixel:
     type: object
@@ -142,6 +144,16 @@ required:
   - interrupts
   - memory-region
   - power-domains
+
+allOf:
+  - if:
+      required:
+        - dma-ranges
+    then:
+      properties:
+        secure-non-pixel:
+          required:
+            - iommu-ranges
 
 oneOf:
   - required:

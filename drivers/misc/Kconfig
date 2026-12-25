@@ -588,10 +588,11 @@ source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"
 source "drivers/misc/hwid/Kconfig"
 config OPLUS_UFF_FP
-	tristate "OnePlus Aston UFF fingerprint platform control"
+	tristate "OnePlus UFF fingerprint platform control"
 	depends on OF && GPIOLIB && REGULATOR
 	help
-	  Power, reset and interrupt control for Aston's secure optical sensor.
+	  Power, reset and interrupt control for the secure fingerprint sensors
+	  of the OnePlus 12R (optical) and OnePlus 15 (ultrasonic).
 	  Biometric commands use QTEE; this is not a complete fingerprint HAL.
 
 config TEE_FP
@@ -603,5 +604,15 @@ config TEE_FP
 	  GUM5228 and the JIIOV JV0307 under QTEE, and the Goodix G6 under
 	  Trusty. Biometric commands use the signed trusted application;
 	  this is not a complete fingerprint HAL.
+
+config FPC_QSEE
+	tristate "FPC1020 QSEECOM fingerprint platform control"
+	depends on OF && GPIOLIB && REGULATOR
+	depends on QCOM_SCM
+	help
+	  Load and drive an FPC1020 trusted application through QSEECOM, as
+	  /dev/fpc_qsee, for sensors whose SPI bus belongs to the secure
+	  world. Biometric commands and templates stay in the secure world;
+	  the user-facing interface is libfprint/fprintd.
 
 endmenu

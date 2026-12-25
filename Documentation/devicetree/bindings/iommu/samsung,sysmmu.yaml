@@ -42,7 +42,9 @@ properties:
     oneOf:
       - const: samsung,exynos-sysmmu
       - items:
-          - const: google,gs101-sysmmu
+          - enum:
+              - google,gs101-sysmmu
+              - google,gs201-sysmmu
           - const: samsung,exynos-sysmmu
 
   reg:
@@ -88,7 +90,9 @@ allOf:
         compatible:
           not:
             contains:
-              const: google,gs101-sysmmu
+              enum:
+                - google,gs101-sysmmu
+                - google,gs201-sysmmu
     then:
       required:
         - clocks

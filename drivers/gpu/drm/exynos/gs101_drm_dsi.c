@@ -36,6 +36,7 @@
 
 #include "exynos_drm_crtc.h"
 #include "exynos_drm_drv.h"
+#include "gs101_drm_dsi.h"
 
 #define DSIM_VERSION			0x0000
 #define DSIM_LINK_STATUS1		0x000c
@@ -43,6 +44,7 @@
 #define DSIM_CLK_CTRL			0x0020
 #define DSIM_ESCMODE			0x002c
 #define  ESCMODE_CMD_LPDT		BIT(7)
+#define DSIM_UNDERRUN_CTRL		0x0034
 #define DSIM_CONFIG			0x004c
 #define  CONFIG_CPRS_EN			BIT(19)
 #define  CONFIG_VIDEO_MODE		BIT(18)
@@ -74,17 +76,29 @@
 /* The rate the bootloader set the TE window up for. */
 #define DSIM_BOOT_VREFRESH		60
 
+/* gs201 S6E3HC4 120 Hz LP underrun reference (60 Hz boot value is 0x1f09). */
+#define GS201_UNDERRUN_60		0x1f09
+#define GS201_UNDERRUN_120		0x03ec
+
+struct gs101_dsi_soc {
+	bool scale_underrun;
+};
+
 struct gs101_dsi {
 	struct device *dev;
+	const struct gs101_dsi_soc *soc;
 	void __iomem *regs;
 	struct mipi_dsi_host host;
 	struct mipi_dsi_device *device;
 	struct drm_encoder encoder;
+	struct drm_bridge *bridge;
 	/* Serialises transfers. */
 	struct mutex lock;
 	/* The bootloader's TE window, at DSIM_BOOT_VREFRESH. */
 	u32 te_protect_on;
 	u32 te_timeout;
+	u32 underrun_ctrl;
+	unsigned int vrefresh;
 };
 
 static inline struct gs101_dsi *host_to_dsi(struct mipi_dsi_host *host)
@@ -271,6 +285,24 @@ static const struct drm_encoder_funcs gs101_dsi_encoder_funcs = {
 	.destroy	= drm_encoder_cleanup,
 };
 
+static void gs101_dsi_program_timers(struct gs101_dsi *dsi, int vrefresh)
+{
+	if (vrefresh <= 0 || !dsi->te_protect_on || !dsi->te_timeout)
+		return;
+
+	writel(FIELD_PREP(TE_CTRL1_PROTECT_ON,
+			  dsi->te_protect_on * DSIM_BOOT_VREFRESH / vrefresh) |
+	       FIELD_PREP(TE_CTRL1_TIMEOUT,
+			  dsi->te_timeout * DSIM_BOOT_VREFRESH / vrefresh),
+	       dsi->regs + DSIM_CMD_TE_CTRL1);
+
+	if (dsi->soc && dsi->soc->scale_underrun &&
+	    dsi->underrun_ctrl == GS201_UNDERRUN_60)
+		writel(vrefresh == 120 ? GS201_UNDERRUN_120 :
+					 dsi->underrun_ctrl,
+		       dsi->regs + DSIM_UNDERRUN_CTRL);
+}
+
 /*
  * After TE, commands may go until the protect time and the next TE is due
  * by the timeout: 95 % and 110 % of a frame in the vendor's setup. Scale
@@ -282,20 +314,87 @@ static void gs101_dsi_atomic_mode_set(struct drm_encoder *encoder,
 {
 	struct gs101_dsi *dsi = container_of(encoder, struct gs101_dsi,
 					     encoder);
-	int vrefresh = drm_mode_vrefresh(&crtc_state->adjusted_mode);
 
-	if (vrefresh <= 0 || !dsi->te_protect_on || !dsi->te_timeout)
+	gs101_dsi_program_timers(dsi, drm_mode_vrefresh(&crtc_state->adjusted_mode));
+}
+
+static void gs101_dsi_atomic_enable(struct drm_encoder *encoder,
+				    struct drm_atomic_commit *state)
+{
+	struct gs101_dsi *dsi = container_of(encoder, struct gs101_dsi,
+					     encoder);
+	struct drm_crtc *crtc = encoder->crtc;
+	struct exynos_drm_crtc *exynos_crtc;
+	struct drm_crtc_state *crtc_state;
+	int vrefresh;
+
+	if (!crtc)
 		return;
 
-	writel(FIELD_PREP(TE_CTRL1_PROTECT_ON,
-			  dsi->te_protect_on * DSIM_BOOT_VREFRESH / vrefresh) |
-	       FIELD_PREP(TE_CTRL1_TIMEOUT,
-			  dsi->te_timeout * DSIM_BOOT_VREFRESH / vrefresh),
-	       dsi->regs + DSIM_CMD_TE_CTRL1);
+	crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+	if (!crtc_state)
+		return;
+
+	vrefresh = drm_mode_vrefresh(&crtc_state->adjusted_mode);
+	if (vrefresh > 0 && vrefresh != dsi->vrefresh) {
+		if (!drm_panel_bridge_set_refresh(dsi->bridge,
+						  &crtc_state->adjusted_mode))
+			dsi->vrefresh = vrefresh;
+	}
+	/* The bridge has prepared the panel, so TE can now start a frame. */
+	exynos_crtc = to_exynos_crtc(crtc);
+	if (exynos_crtc->ops->set_trigger)
+		exynos_crtc->ops->set_trigger(exynos_crtc, true);
+}
+
+static void gs101_dsi_atomic_disable(struct drm_encoder *encoder,
+				     struct drm_atomic_commit *state)
+{
+	struct gs101_dsi *dsi = container_of(encoder, struct gs101_dsi,
+					     encoder);
+
+	dsi->vrefresh = DSIM_BOOT_VREFRESH;
+}
+
+bool gs101_dsi_can_set_refresh(struct drm_encoder *encoder,
+			       const struct drm_display_mode *old,
+			       const struct drm_display_mode *new)
+{
+	struct gs101_dsi *dsi;
+
+	if (encoder->encoder_type != DRM_MODE_ENCODER_DSI)
+		return false;
+
+	dsi = container_of(encoder, struct gs101_dsi, encoder);
+	return dsi->bridge &&
+	       drm_panel_bridge_can_set_refresh(dsi->bridge, old, new);
+}
+
+int gs101_dsi_set_refresh(struct drm_encoder *encoder,
+			  const struct drm_display_mode *mode)
+{
+	struct gs101_dsi *dsi;
+	int vrefresh = drm_mode_vrefresh(mode);
+	int ret;
+
+	if (encoder->encoder_type != DRM_MODE_ENCODER_DSI || vrefresh <= 0)
+		return -EINVAL;
+
+	dsi = container_of(encoder, struct gs101_dsi, encoder);
+	gs101_dsi_program_timers(dsi, vrefresh);
+	if (!dsi->bridge)
+		return -ENODEV;
+
+	ret = drm_panel_bridge_set_refresh(dsi->bridge, mode);
+	if (!ret)
+		dsi->vrefresh = vrefresh;
+	return ret;
 }
 
 static const struct drm_encoder_helper_funcs gs101_dsi_encoder_helper_funcs = {
 	.atomic_mode_set	= gs101_dsi_atomic_mode_set,
+	.atomic_enable		= gs101_dsi_atomic_enable,
+	.atomic_disable		= gs101_dsi_atomic_disable,
 };
 
 static int gs101_dsi_bind(struct device *dev, struct device *master,
@@ -329,6 +428,7 @@ static int gs101_dsi_bind(struct device *dev, struct device *master,
 	bridge = drmm_panel_bridge_add(drm, panel);
 	if (IS_ERR(bridge))
 		return PTR_ERR(bridge);
+	dsi->bridge = bridge;
 
 	ret = drm_encoder_init(drm, encoder, &gs101_dsi_encoder_funcs,
 			       DRM_MODE_ENCODER_DSI, NULL);
@@ -384,6 +484,8 @@ static int gs101_dsi_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	dsi->dev = dev;
+	dsi->soc = device_get_match_data(dev);
+	dsi->vrefresh = DSIM_BOOT_VREFRESH;
 
 	ret = devm_mutex_init(dev, &dsi->lock);
 	if (ret)
@@ -402,6 +504,7 @@ static int gs101_dsi_probe(struct platform_device *pdev)
 	val = readl(dsi->regs + DSIM_CMD_TE_CTRL1);
 	dsi->te_protect_on = FIELD_GET(TE_CTRL1_PROTECT_ON, val);
 	dsi->te_timeout = FIELD_GET(TE_CTRL1_TIMEOUT, val);
+	dsi->underrun_ctrl = readl(dsi->regs + DSIM_UNDERRUN_CTRL);
 
 	platform_set_drvdata(pdev, dsi);
 
@@ -429,10 +532,18 @@ static void gs101_dsi_remove(struct platform_device *pdev)
 	writel(FIELD_PREP(TE_CTRL1_PROTECT_ON, dsi->te_protect_on) |
 	       FIELD_PREP(TE_CTRL1_TIMEOUT, dsi->te_timeout),
 	       dsi->regs + DSIM_CMD_TE_CTRL1);
+	if (dsi->soc && dsi->soc->scale_underrun &&
+	    dsi->underrun_ctrl == GS201_UNDERRUN_60)
+		writel(dsi->underrun_ctrl, dsi->regs + DSIM_UNDERRUN_CTRL);
 }
+
+static const struct gs101_dsi_soc gs201_dsi_soc = {
+	.scale_underrun = true,
+};
 
 static const struct of_device_id gs101_dsi_of_match[] = {
 	{ .compatible = "google,gs101-dsim" },
+	{ .compatible = "google,gs201-dsim", .data = &gs201_dsi_soc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gs101_dsi_of_match);

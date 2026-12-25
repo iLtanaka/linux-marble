@@ -619,20 +619,36 @@ static void gdsc_remove_subdomain_list(struct dev_pm_domain_list *pd_list,
 	}
 }
 
+/*
+ * The controller's own domain is the parent of its GDSCs, so that their votes
+ * reach it. Not of one that stays on in system sleep for a wakeup source: it
+ * would keep the parent, CX, from collapsing.
+ */
+static struct generic_pm_domain *gdsc_controller_domain(struct device *dev,
+							struct gdsc *sc)
+{
+	if (IS_ERR_OR_NULL(dev->pm_domain) || sc->flags & ACTIVE_WAKEUP)
+		return NULL;
+
+	return pd_to_genpd(dev->pm_domain);
+}
+
 static void gdsc_pm_subdomain_remove(struct gdsc_desc *desc, size_t num)
 {
 	struct device *dev = desc->dev;
 	struct gdsc **scs = desc->scs;
+	struct generic_pm_domain *controller;
 	int i;
 
 	/* Remove subdomains */
 	for (i = num - 1; i >= 0; i--) {
 		if (!scs[i])
 			continue;
+		controller = gdsc_controller_domain(dev, scs[i]);
 		if (scs[i]->parent)
 			pm_genpd_remove_subdomain(scs[i]->parent, &scs[i]->pd);
-		else if (!IS_ERR_OR_NULL(dev->pm_domain))
-			pm_genpd_remove_subdomain(pd_to_genpd(dev->pm_domain), &scs[i]->pd);
+		else if (controller)
+			pm_genpd_remove_subdomain(controller, &scs[i]->pd);
 		else if (desc->pd_list)
 			gdsc_remove_subdomain_list(desc->pd_list, &scs[i]->pd);
 	}
@@ -641,6 +657,7 @@ static void gdsc_pm_subdomain_remove(struct gdsc_desc *desc, size_t num)
 int gdsc_register(struct gdsc_desc *desc,
 		  struct reset_controller_dev *rcdev, struct regmap *regmap)
 {
+	struct generic_pm_domain *controller;
 	int i, ret;
 	struct genpd_onecell_data *data;
 	struct device *dev = desc->dev;
@@ -700,10 +717,11 @@ int gdsc_register(struct gdsc_desc *desc,
 	for (i = 0; i < num; i++) {
 		if (!scs[i])
 			continue;
+		controller = gdsc_controller_domain(dev, scs[i]);
 		if (scs[i]->parent)
 			ret = pm_genpd_add_subdomain(scs[i]->parent, &scs[i]->pd);
-		else if (!IS_ERR_OR_NULL(dev->pm_domain))
-			ret = pm_genpd_add_subdomain(pd_to_genpd(dev->pm_domain), &scs[i]->pd);
+		else if (controller)
+			ret = pm_genpd_add_subdomain(controller, &scs[i]->pd);
 		else if (desc->pd_list)
 			ret = gdsc_add_subdomain_list(desc->pd_list, &scs[i]->pd);
 

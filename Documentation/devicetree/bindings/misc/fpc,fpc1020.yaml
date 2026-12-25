@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/fpc,fpc1020.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: FPC1020 platform control and trusted application
+
+maintainers:
+  - Bronson Mathews <bronsonmathews@gmail.com>
+
+description: |
+  Power, reset and interrupt wiring for an FPC1020 fingerprint sensor whose
+  SPI bus the secure world owns. The sensor is driven entirely by the signed
+  trusted application named by firmware-name, which this driver loads at
+  runtime through QSEECOM; biometric commands and templates stay inside the
+  secure world. The user-facing interface is libfprint/fprintd.
+
+properties:
+  compatible:
+    const: fpc,fpc1020
+
+  reset-gpios:
+    maxItems: 1
+    description: Active-low sensor reset.
+
+  interrupt-gpios:
+    maxItems: 1
+    description: Active-high sensor interrupt, sampled on the rising edge.
+
+  vdd-supply:
+    description: Optional sensor supply.
+
+  firmware-name:
+    description: The trusted application image, relative to the firmware search path.
+
+  pinctrl-0: true
+  pinctrl-names:
+    const: default
+
+required:
+  - compatible
+  - reset-gpios
+  - interrupt-gpios
+  - firmware-name
+
+additionalProperties: false
+
+examples:
+  - |
+    fingerprint {
+        compatible = "fpc,fpc1020";
+        reset-gpios = <&tlmm 16 0>;
+        interrupt-gpios = <&tlmm 112 0>;
+        firmware-name = "qcom/sm7250/google/barbet/fpctzappfingerprint.mbn";
+        pinctrl-0 = <&fpc_reset_default>, <&fpc_irq_default>;
+        pinctrl-names = "default";
+    };

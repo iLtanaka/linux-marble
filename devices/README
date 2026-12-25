@@ -47,6 +47,17 @@ components and what its boot userspace needs before the root filesystem.
 devices/config fails when Kconfig drops a value that a fragment asks for,
 so a fragment cannot silently stop working after a rebase.
 
+mobile.config builds no framebuffer console, so no phone shows its boot log
+on the screen; the log still goes to the log buffer, pstore and the
+journal. A device in bring-up that needs the log on its screen sets
+CONFIG_FRAMEBUFFER_CONSOLE=y in its own fragment. The log then shows on the
+bootloader's framebuffer and the display driver's until /init, where the
+boot animation of Phonewave's shared init_boot takes the screen. From there
+it is read over USB (SSH at 10.77.71.2, the serial shell on ttyGS0), from
+pstore after a crash, or through earlycon where the board has a UART. Once
+the device boots, the line goes, and the device boots without text like
+the others.
+
   ARCH=arm64 LLVM=1 devices/config iceland ../build-iceland
   make ARCH=arm64 LLVM=1 O=../build-iceland Image modules
 
@@ -82,11 +93,13 @@ devices/boot holds one tool per boot chain that writes the images:
                 with no init_boot partition (launched with Android 12)
                 gets the ramdisk in boot, after the kernel (--ramdisk),
                 and --lz4 writes the kernel as legacy LZ4 for a
-                bootloader that wants it so.
+                bootloader that wants it so. A device launched with
+                Android 12 and a version 3 boot image, which keeps its
+                ramdisks in vendor_boot, gets only the kernel in boot.
 
 
-  android-legacy  Android header version 1: a gzip kernel followed by the
-                  device's vendor DTBs, plus a ramdisk in the same boot
+  android-legacy  Android header version 0 or 1: a gzip kernel followed by
+                  the device's vendor DTBs, plus a ramdisk in the same boot
                   partition. Keeps the template's header and unsigned AVB.
                   Usage: TEMPLATE IMAGE RAMDISK OUTPUT [EVIDENCE].
 
@@ -111,6 +124,40 @@ devices/boot holds one tool per boot chain that writes the images:
                 header and AVB properties, and signs the footer again with
                 the key that signed it. Usage: TEMPLATE IMAGE KEY OUTPUT
                 [EVIDENCE].
+
+
+Speculative store bypass
+------------------------
+
+By default (ssbd=kernel) arm64 keeps the Speculative Store Bypass
+mitigation on in the kernel and off in userspace, switching it on every
+entry from userspace and every return. A CPU with SSBS switches it in
+hardware for free. A CPU without SSBS that is not on the kernel's safe
+list (spectre_v4_safe_list in arch/arm64/kernel/proton-pack.c) asks the
+firmware to switch it with SMCCC_ARCH_WORKAROUND_2: two calls into the
+secure world on every syscall, page fault and interrupt. On such a device
+ssbd=force-on is faster: one firmware call at boot leaves it on.
+
+Check on a booted device, on any kernel of this tree:
+
+  cat /sys/devices/system/cpu/vulnerabilities/spec_store_bypass
+  dmesg | grep 'Speculative Store Bypassing Safe'
+
+  "Not affected"                       leave the default.
+  "Vulnerable"                         the firmware cannot switch it;
+                                       ssbd changes nothing. Leave the
+                                       default.
+  "Mitigation: ...", dmesg line found  SSBS switches it in hardware.
+                                       Leave the default.
+  "Mitigation: ...", no dmesg line     the firmware switches it on every
+                                       kernel entry. Add ssbd=force-on to
+                                       the device's command line.
+
+Read SSBS from the dmesg line, not /proc/cpuinfo: on CPUs with erratum
+3194386 ("SSBS not fully self-synchronizing") the kernel hides the ssbs
+flag from userspace although the kernel uses SSBS. Cores without SSBS
+include Cortex-A57, A72, A73, A75 and Kryo 2xx/3xx Gold; Cortex-A76 and
+later, and Oryon, have it.
 
 
 Checks

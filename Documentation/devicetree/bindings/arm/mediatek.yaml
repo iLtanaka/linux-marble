@@ -75,6 +75,7 @@ properties:
       - items:
           - enum:
               - oneplus,ivan
+              - xiaomi,pissarro
           - const: mediatek,mt6877
       - items:
           - enum:

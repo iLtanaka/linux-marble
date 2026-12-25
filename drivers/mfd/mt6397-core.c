@@ -4,12 +4,14 @@
  * Author: Flora Fu, MediaTek
  */
 
+#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/ioport.h>
 #include <linux/irqdomain.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
 #include <linux/regmap.h>
 #include <linux/mfd/core.h>
 #include <linux/mfd/mt6323/core.h>
@@ -19,6 +21,7 @@
 #include <linux/mfd/mt6358/core.h>
 #include <linux/mfd/mt6359/core.h>
 #include <linux/mfd/mt6397/core.h>
+#include <linux/mfd/mt6397/rtc.h>
 #include <linux/mfd/mt6323/registers.h>
 #include <linux/mfd/mt6328/registers.h>
 #include <linux/mfd/mt6331/registers.h>
@@ -291,6 +294,7 @@ struct chip_data {
 	const struct mfd_cell *cells;
 	int cell_size;
 	int (*irq_init)(struct mt6397_chip *chip);
+	int (*power_off_prepare)(struct sys_off_data *data);
 };
 
 static const struct chip_data mt6323_core = {
@@ -333,12 +337,60 @@ static const struct chip_data mt6358_core = {
 	.irq_init = mt6358_irq_init,
 };
 
+static int mt6359_rtc_write_trigger(struct mt6397_chip *pmic)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_write(pmic->regmap, MT6359_RTC_WRTGR, 1);
+	if (ret)
+		return ret;
+
+	return regmap_read_poll_timeout(pmic->regmap, MT6359_RTC_BBPU, val,
+					!(val & RTC_BBPU_CBUSY),
+					MTK_RTC_POLL_DELAY_US,
+					MTK_RTC_POLL_TIMEOUT);
+}
+
+/*
+ * PSCI SYSTEM_OFF on MT6877 halts the CPUs without dropping MT6359 PWRHOLD,
+ * leaving the PMIC latched on until a hardware reset. Clear RTC BBPU latches
+ * and release RG_PWRHOLD here (in sleepable POWER_OFF_PREPARE context because
+ * the PMIC wrapper regmap may sleep).
+ */
+static int mt6359_power_off_prepare(struct sys_off_data *data)
+{
+	struct mt6397_chip *pmic = data->cb_data;
+	unsigned int val = 0;
+	int ret;
+
+	regmap_write(pmic->regmap, MT6359_RTC_BBPU,
+		     RTC_BBPU_KEY | RTC_BBPU_CLR | RTC_BBPU_PWREN);
+	regmap_write(pmic->regmap, MT6359_RTC_AL_MASK, RTC_AL_MASK_DOW);
+	mt6359_rtc_write_trigger(pmic);
+
+	regmap_read(pmic->regmap, MT6359_RTC_BBPU, &val);
+	regmap_write(pmic->regmap, MT6359_RTC_BBPU,
+		     val | RTC_BBPU_KEY | RTC_BBPU_RELOAD);
+	mt6359_rtc_write_trigger(pmic);
+
+	ret = regmap_update_bits(pmic->regmap, MT6359_PPCCTL0,
+				 MT6359_RG_PWRHOLD, 0);
+	if (ret)
+		dev_err(pmic->dev, "failed to clear PWRHOLD: %d\n", ret);
+
+	msleep(1000);
+
+	return NOTIFY_DONE;
+}
+
 static const struct chip_data mt6359_core = {
 	.cid_addr = MT6359_SWCID,
 	.cid_shift = 8,
 	.cells = mt6359_devs,
 	.cell_size = ARRAY_SIZE(mt6359_devs),
 	.irq_init = mt6358_irq_init,
+	.power_off_prepare = mt6359_power_off_prepare,
 };
 
 static const struct chip_data mt6397_core = {
@@ -398,9 +450,22 @@ static int mt6397_probe(struct platform_device *pdev)
 	if (ret) {
 		irq_domain_remove(pmic->irq_domain);
 		dev_err(&pdev->dev, "failed to add child devices: %d\n", ret);
+		return ret;
 	}
 
-	return ret;
+	if (pmic_core->power_off_prepare) {
+		ret = devm_register_sys_off_handler(&pdev->dev,
+						    SYS_OFF_MODE_POWER_OFF_PREPARE,
+						    SYS_OFF_PRIO_DEFAULT,
+						    pmic_core->power_off_prepare,
+						    pmic);
+		if (ret)
+			dev_warn(&pdev->dev,
+				 "failed to register power-off handler: %d\n",
+				 ret);
+	}
+
+	return 0;
 }
 
 static const struct of_device_id mt6397_of_match[] = {

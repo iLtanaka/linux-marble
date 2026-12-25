@@ -804,6 +804,8 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
 			.max_client_dbs = 128,
 			.max_client_dbs_sbs = 128,
 		},
+
+		.disable_async_sbs = true,
 	},
 	{
 		.name = "qcc2072 hw1.0",

@@ -229,6 +229,13 @@ struct dpu_hw_ctl_ops {
 	u32 (*get_flush_register)(struct dpu_hw_ctl *ctx);
 
 	/**
+	 * @get_active_dsc: Read the bitmask of DSC blocks active on this CTL
+	 * @ctx: ctl path ctx pointer
+	 * @Return: CTL_DSC_ACTIVE register value
+	 */
+	u32 (*get_active_dsc)(struct dpu_hw_ctl *ctx);
+
+	/**
 	 * @setup_intf_cfg: Setup ctl_path interface config
 	 * @ctx
 	 * @cfg    : interface config structure pointer

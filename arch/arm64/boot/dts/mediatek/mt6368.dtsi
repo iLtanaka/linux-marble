@@ -12,6 +12,12 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		mt6368_codec: audio-codec {
+			compatible = "mediatek,mt6368-sound";
+			#sound-dai-cells = <0>;
+			status = "disabled";
+		};
+
 		mt6368_regulators: regulators {
 			compatible = "mediatek,mt6368-regulator";
 		};

@@ -6,7 +6,6 @@
 #ifndef __IRIS_CORE_H__
 #define __IRIS_CORE_H__
 
-#include <linux/sizes.h>
 #include <linux/types.h>
 #include <linux/dma-mapping.h>
 #include <linux/pm_domain.h>
@@ -38,42 +37,12 @@ enum domain_type {
 struct qcom_ubwc_cfg_data;
 
 /**
- * struct iris_arp_pool - encoder ARP buffers in the secure non-pixel region
- *
- * VPU2 firmware expects the encoder ARP buffer inside the CP non-pixel IOVA
- * range, which the VPU accesses through the "secure non-pixel" stream ID with
- * the stage-2 tables of VMID CP_NON_PIXEL. The memory comes from a no-map
- * carveout handed to that VM and mapped through a separate context bank
- * (child DT node "non-pixel"), one slot per encoder session.
- *
- * @dev: child device carrying the secure non-pixel stream ID
- * @domain: IOMMU domain of @dev
- * @base: physical base of the carveout
- * @size: carveout size (whole slots)
- * @iova_top: end of the CP non-pixel IOVA range; slot i ends at
- *	      @iova_top - i * IRIS_ARP_SLOT_SIZE
- * @used: bitmap of slots in use (atomic bitops)
- * @required: the DT describes the region, so the encoder must not fall back
- *	      to an ordinary ARP buffer (the VPU2 firmware resets the SoC)
- */
-struct iris_arp_pool {
-	struct device		*dev;
-	struct iommu_domain	*domain;
-	phys_addr_t		base;
-	size_t			size;
-	u32			iova_top;
-	unsigned long		used;
-	bool			required;
-};
-
-#define IRIS_ARP_SLOT_SIZE	SZ_256K
-
-/**
  * struct iris_core - holds core parameters valid for all instances
  *
  * @dev: reference to device structure
  * @np_dev: reference to non-pixel device structure
  * @p_dev: reference to pixel device structure
+ * @arp_dev: isolated CP_NON_PIXEL DMA device for Iris2 encoder ARP buffers
  * @reg_base: IO memory base address
  * @irq: iris irq
  * @v4l2_dev: a holder for v4l2 device structure
@@ -96,6 +65,7 @@ struct iris_arp_pool {
  * @iris_firmware_desc: a pointer to the firmware-specific descriptive data
  * @ubwc_cfg: UBWC configuration for the platform
  * @state: current state of core
+ * @powered: whether the VPU is powered, protected by core lock
  * @iface_q_table_daddr: device address for interface queue table memory
  * @sfr_daddr: device address for SFR (Sub System Failure Reason) register memory
  * @iface_q_table_vaddr: virtual address for interface queue table memory
@@ -122,6 +92,7 @@ struct iris_core {
 	struct device				*dev;
 	struct device				*np_dev;
 	struct device				*p_dev;
+	struct device				*arp_dev;
 	void __iomem				*reg_base;
 	int					irq;
 	struct v4l2_device			v4l2_dev;
@@ -144,6 +115,7 @@ struct iris_core {
 	const struct iris_firmware_desc		*iris_firmware_desc;
 	const struct qcom_ubwc_cfg_data		*ubwc_cfg;
 	enum iris_core_state			state;
+	bool					powered;
 	dma_addr_t				iface_q_table_daddr;
 	dma_addr_t				sfr_daddr;
 	void					*iface_q_table_vaddr;
@@ -165,12 +137,9 @@ struct iris_core {
 	struct platform_inst_fw_cap		inst_fw_caps_dec[INST_FW_CAP_MAX];
 	struct platform_inst_fw_cap		inst_fw_caps_enc[INST_FW_CAP_MAX];
 	struct dma_iova_state			*iova_state;
-	struct iris_arp_pool			arp;
 };
 
 int iris_core_init(struct iris_core *core);
 void iris_core_deinit(struct iris_core *core);
-int iris_arp_pool_init(struct iris_core *core);
-void iris_arp_pool_deinit(struct iris_core *core);
 
 #endif

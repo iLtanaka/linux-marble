@@ -11,6 +11,7 @@
 
 #include <linux/firmware.h>
 #include <linux/iopoll.h>
+#include <linux/pm_qos.h>
 
 #include <linux/soc/qcom/ubwc.h>
 
@@ -118,6 +119,20 @@ struct adreno_info {
 	const struct adreno_gpu_funcs *funcs;
 	const char *zapfw;
 	u32 inactive_period;
+	/**
+	 * @cpu_latency_us: Optional CPU wakeup latency limit, in
+	 * microseconds, held while the GPU is powered, so the CPUs stay out
+	 * of the idle states that would delay GPU interrupts and fence
+	 * waits. 0: none.
+	 */
+	u32 cpu_latency_us;
+	/**
+	 * @devfreq_polling_ms: Optional sampling period of the frequency
+	 * governor, in milliseconds. A shorter one raises the clock within
+	 * the first frames of a burst of work, such as an animation that
+	 * starts from idle. 0: the msm default.
+	 */
+	u32 devfreq_polling_ms;
 	union {
 		const struct a6xx_info *a6xx;
 	};
@@ -203,6 +218,8 @@ static const struct adreno_reglist_pipe_list name = {		\
 struct adreno_gpu {
 	struct msm_gpu base;
 	const struct adreno_info *info;
+	/* Held while powered, for info->cpu_latency_us */
+	struct pm_qos_request cpu_latency_req;
 	uint32_t chip_id;
 	/* GMEM size available to userspace, see a8xx_gpu_get_slice_info(): */
 	uint32_t gmem;

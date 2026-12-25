@@ -327,6 +327,15 @@ config BATTERY_WM97XX
 	help
 	  Say Y to enable support for battery measured by WM97xx aux port.
 
+config BATTERY_SM5602
+	tristate "Silicon Mitus SM5602 fuel gauge"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Driver for the Silicon Mitus SM5602 fuel gauge, which is used in
+	  Motorola phones such as the Moto G42. It reads the gauge out, and
+	  loads the Moto G42's battery model into one that lost it.
+
 config BATTERY_SBS
 	tristate "SBS Compliant gas gauge"
 	depends on I2C
@@ -598,6 +607,20 @@ config CHARGER_MT5806
 	  To compile this driver as a module, choose M here: the module will
 	  be called mt5806-pen-charger.
 
+config CHARGER_NU1669
+	tristate "Nuvolta NU1669 wireless power receiver and transmitter"
+	depends on I2C
+	depends on GPIOLIB
+	select REGMAP_I2C
+	help
+	  Say Y here to enable the Nuvolta NU1669 Qi wireless power
+	  receiver. The driver keeps the receiver enabled and reports the
+	  wireless input as a power supply. Where the board supplies the
+	  coil, it also transmits power to another device on request.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called nu1669-charger.
+
 config CHARGER_CPCAP
 	tristate "CPCAP PMIC Charger Driver"
 	depends on MFD_CPCAP && IIO
@@ -823,6 +846,16 @@ config CHARGER_MT6370
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6370-charger".
 
+config CHARGER_MT6375
+	tristate "MediaTek MT6375 Charger Driver"
+	depends on MFD_MT6375
+	help
+	  Say Y here to enable support for the switching battery charger
+	  integrated in the MediaTek MT6375 SubPMIC.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called "mt6375-charger".
+
 config CHARGER_QCOM_SMBB
 	tristate "Qualcomm Switch-Mode Battery Charger and Boost"
 	depends on MFD_SPMI_PMIC || COMPILE_TEST
@@ -968,6 +1001,7 @@ config CHARGER_S2M
 config CHARGER_SGM41542
 	tristate "SGM41542 charger driver"
 	depends on I2C
+	depends on EXTCON || !EXTCON
 	depends on GPIOLIB || COMPILE_TEST
 	depends on REGULATOR
 	select REGMAP_I2C
@@ -1309,6 +1343,7 @@ endif # POWER_SUPPLY
 config BATTERY_BARBET
 	tristate "Google Pixel 5a battery gauge"
 	depends on IIO
+	depends on SPMI
 	help
 	  Say Y to report the Pixel 5a battery voltage and a voltage-derived
 	  state of charge from the PM7250B VADC.

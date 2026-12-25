@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/oneplus,alert-slider.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: OnePlus dual-Hall alert slider
+
+maintainers:
+  - LuCiLuna <63727521+LuCiLuna@users.noreply.github.com>
+
+description:
+  Three-position mechanical alert slider sensed by a pair of IST8801
+  Hall-effect sensors on an I2C bus (the upper sensor at reg and the
+  lower sensor at reg - 1), reporting position via ABS_MISC.
+
+properties:
+  compatible:
+    const: oneplus,alert-slider
+
+  reg:
+    maxItems: 1
+    description: I2C address of the upper Hall sensor; the lower sensor sits at reg - 1.
+
+  interrupts:
+    minItems: 2
+    maxItems: 2
+    description: Interrupt lines for the upper and lower Hall sensors.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        alert-slider@19 {
+            compatible = "oneplus,alert-slider";
+            reg = <0x19>;
+            interrupts-extended = <&tlmm 50 IRQ_TYPE_LEVEL_LOW>,
+                                  <&tlmm 51 IRQ_TYPE_LEVEL_LOW>;
+        };
+    };

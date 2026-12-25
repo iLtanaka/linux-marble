@@ -96,6 +96,15 @@ static int drv2624_play(struct input_dev *dev, void *data,
 	return 0;
 }
 
+static void drv2624_stop(void *data)
+{
+	struct drv2624 *h = data;
+
+	cancel_work_sync(&h->play_work);
+	cancel_delayed_work_sync(&h->stop_work);
+	regmap_write(h->regmap, DRV2624_REG_GO, 0);
+}
+
 static int drv2624_probe(struct i2c_client *client)
 {
 	struct drv2624 *h;
@@ -146,21 +155,19 @@ static int drv2624_probe(struct i2c_client *client)
 
 	INIT_DELAYED_WORK(&h->stop_work, drv2624_stop_work);
 	INIT_WORK(&h->play_work, drv2624_play_work);
+	/*
+	 * Registered before the input device, so it runs after the device
+	 * is gone and nothing can queue more work.
+	 */
+	ret = devm_add_action_or_reset(&client->dev, drv2624_stop, h);
+	if (ret)
+		return ret;
 
 	ret = input_ff_create_memless(h->input, NULL, drv2624_play);
 	if (ret)
 		return ret;
 
 	return input_register_device(h->input);
-}
-
-static void drv2624_remove(struct i2c_client *client)
-{
-	struct drv2624 *h = i2c_get_clientdata(client);
-
-	cancel_work_sync(&h->play_work);
-	cancel_delayed_work_sync(&h->stop_work);
-	regmap_write(h->regmap, DRV2624_REG_GO, 0);
 }
 
 static const struct of_device_id drv2624_of_match[] = {
@@ -181,7 +188,6 @@ static struct i2c_driver drv2624_driver = {
 		.of_match_table = drv2624_of_match,
 	},
 	.probe = drv2624_probe,
-	.remove = drv2624_remove,
 	.id_table = drv2624_i2c_id,
 };
 module_i2c_driver(drv2624_driver);

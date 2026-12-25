@@ -27,6 +27,8 @@ void mtk_consys_power_off(struct mtk_consys *consys,
 			  enum mtk_consys_radio radio);
 int mtk_consys_emi_write(struct mtk_consys *consys, u32 offset,
 			 const void *data, size_t len);
+void __iomem *mtk_consys_emi_iomem(struct mtk_consys *consys, u32 offset,
+				   size_t len);
 #else
 static inline struct mtk_consys *mtk_consys_get(struct device *dev)
 {
@@ -48,6 +50,12 @@ static inline int mtk_consys_emi_write(struct mtk_consys *consys, u32 offset,
 				       const void *data, size_t len)
 {
 	return -ENODEV;
+}
+
+static inline void __iomem *mtk_consys_emi_iomem(struct mtk_consys *consys,
+						 u32 offset, size_t len)
+{
+	return ERR_PTR(-ENODEV);
 }
 #endif
 

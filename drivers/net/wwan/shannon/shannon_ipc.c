@@ -444,6 +444,15 @@ static void shannon_link_rx(struct shannon_pci *sp, enum shannon_link_id id)
 		if (!total)
 			return;
 
+		if (id == SHANNON_RAW && shannon_net_raw_channel(sp, hdr[8])) {
+			skb = alloc_skb(len, GFP_KERNEL);
+			ring_take(r, out, skb ? skb_put(skb, len) : NULL,
+				  skb ? len : 0, total);
+			if (skb)
+				shannon_net_raw_rx(sp, hdr[8], skb);
+			continue;
+		}
+
 		port = shannon_ch_port(sp, id, hdr[8]);
 		skb = port ? alloc_skb(len, GFP_KERNEL) : NULL;
 		ring_take(r, out, skb ? skb_put(skb, len) : NULL, skb ? len : 0, total);

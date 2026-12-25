@@ -154,6 +154,10 @@
 #define CLK_IMPC_I2C11			1
 #define CLK_IMPC_NR_CLK			2
 
+/* IMP_IIC_WRAP_E */
+#define CLK_IMPE_I2C3			0
+#define CLK_IMPE_NR_CLK			1
+
 /* IMP_IIC_WRAP_N */
 #define CLK_IMPN_I2C6			0
 #define CLK_IMPN_NR_CLK			1

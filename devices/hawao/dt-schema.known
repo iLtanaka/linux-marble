@@ -1,0 +1,3 @@
+# Findings of dt-validate that this device accepts for now; devices/check
+# fails on any other. Written by devices/check --record-dt-schema.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'

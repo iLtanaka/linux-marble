@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/atomic.h>
 #include <linux/completion.h>
 #include <linux/cleanup.h>
 #include <linux/dma-mapping.h>
 #include <linux/of.h>
 #include <linux/overflow.h>
+#include <linux/pm_wakeup.h>
 #include <linux/spinlock.h>
+#include <linux/wait.h>
 #include <dt-bindings/soc/qcom,gpr.h>
 #include "q6apm.h"
 #include "q6apm-hostless.h"
@@ -52,6 +55,10 @@ struct q6apm_hostless {
 	bool start_pending;
 	bool prepared;
 	bool ready;
+	q6apm_hostless_event_cb event_cb;
+	void *event_priv;
+	atomic_t event_inflight;
+	wait_queue_head_t event_wait;
 };
 
 static atomic_t hostless_token = ATOMIC_INIT(0);
@@ -77,6 +84,27 @@ static int q6apm_hostless_callback(const struct gpr_resp_pkt *packet, void *priv
 	    packet->hdr.dest_port != port->id ||
 	    packet->hdr.dest_domain != GPR_DOMAIN_ID_APPS)
 		goto out;
+	if (packet->hdr.opcode == APM_EVENT_MODULE_TO_CLIENT &&
+	    packet->payload &&
+	    packet->payload_size >= (int)sizeof(struct apm_module_event)) {
+		const struct apm_module_event *ev = packet->payload;
+		size_t avail = packet->payload_size - sizeof(*ev);
+		size_t ev_size = min_t(size_t, ev->event_payload_size, avail);
+		q6apm_hostless_event_cb cb = session->event_cb;
+		void *cb_priv = session->event_priv;
+		u32 src_port = packet->hdr.src_port;
+
+		pm_wakeup_dev_event(session->dev, 2000, true);
+		if (cb)
+			atomic_inc(&session->event_inflight);
+		spin_unlock_irqrestore(&session->response_lock, flags);
+		if (cb) {
+			cb(src_port, ev->event_id, ev + 1, ev_size, cb_priv);
+			if (atomic_dec_and_test(&session->event_inflight))
+				wake_up_all(&session->event_wait);
+		}
+		return 0;
+	}
 	/* Retain the handle of a map whose response arrived after its timeout. */
 	if (session->pending_map && packet->hdr.src_port == APM_MODULE_INSTANCE_ID &&
 	    packet->hdr.token == session->pending_map->map_token && packet->payload) {
@@ -148,8 +176,8 @@ static int q6apm_hostless_callback(const struct gpr_resp_pkt *packet, void *priv
 			else if (header->error_code)
 				result = -EREMOTEIO;
 		}
-		if (!result && (session->opcode == APM_CMD_GRAPH_OPEN ||
-				session->opcode == APM_CMD_SET_CFG)) {
+		if (session->opcode == APM_CMD_GRAPH_OPEN ||
+		    session->opcode == APM_CMD_SET_CFG) {
 			struct q6apm_hostless_buffer *buffer = session->pending_cal;
 			const u8 *data = buffer->area;
 			size_t remaining = buffer->size;
@@ -161,12 +189,14 @@ static int q6apm_hostless_callback(const struct gpr_resp_pkt *packet, void *priv
 
 				if (remaining < sizeof(*header) ||
 				    header->param_size > remaining - sizeof(*header)) {
-					result = -EPROTO;
+					if (!result)
+						result = -EPROTO;
 					break;
 				}
 				block = sizeof(*header) + ALIGN((size_t)header->param_size, 8);
 				if (block > remaining || header->error_code) {
-					result = header->error_code ? -EREMOTEIO : -EPROTO;
+					if (!result)
+						result = header->error_code ? -EREMOTEIO : -EPROTO;
 					dev_err(session->dev,
 						"hostless opcode %#x module %#x parameter %#x error %#x\n",
 						session->opcode, header->module_instance_id,
@@ -360,7 +390,6 @@ struct q6apm_hostless *q6apm_hostless_create(struct device *dma_dev,
 	struct audioreach_sub_graph *sg;
 	struct of_phandle_args args;
 	u32 count = 0;
-	bool voice = false;
 
 	if (!dma_dev || !dma_dev->parent || !info)
 		return ERR_PTR(-EINVAL);
@@ -372,10 +401,9 @@ struct q6apm_hostless *q6apm_hostless_create(struct device *dma_dev,
 	list_for_each_entry(sg, &info->sg_list, node) {
 		if (!sg->sub_graph_id)
 			return ERR_PTR(-EINVAL);
-		voice |= sg->scenario_id == APM_SUB_GRAPH_SID_AUDIO_VOICE_CALL;
 		count++;
 	}
-	if (!voice || !count || count != info->num_sub_graphs)
+	if (!count || count != info->num_sub_graphs)
 		return ERR_PTR(-EINVAL);
 	if (!try_module_get(THIS_MODULE))
 		return ERR_PTR(-ENODEV);
@@ -389,6 +417,8 @@ struct q6apm_hostless *q6apm_hostless_create(struct device *dma_dev,
 	mutex_init(&session->lock);
 	spin_lock_init(&session->response_lock);
 	init_completion(&session->response);
+	init_waitqueue_head(&session->event_wait);
+	atomic_set(&session->event_inflight, 0);
 	INIT_LIST_HEAD(&session->buffers);
 	if (!of_parse_phandle_with_fixed_args(dma_dev->of_node, "iommus", 1, 0, &args)) {
 		session->sid = args.args[0] & 0xf;
@@ -408,6 +438,20 @@ struct q6apm_hostless *q6apm_hostless_create(struct device *dma_dev,
 	return session;
 }
 EXPORT_SYMBOL_GPL(q6apm_hostless_create);
+
+void q6apm_hostless_set_event_cb(struct q6apm_hostless *session,
+				 q6apm_hostless_event_cb cb, void *priv)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&session->response_lock, flags);
+	session->event_cb = cb;
+	session->event_priv = priv;
+	spin_unlock_irqrestore(&session->response_lock, flags);
+	if (!cb)
+		wait_event(session->event_wait, !atomic_read(&session->event_inflight));
+}
+EXPORT_SYMBOL_GPL(q6apm_hostless_set_event_cb);
 
 int q6apm_hostless_open(struct q6apm_hostless *session)
 {
@@ -707,6 +751,44 @@ int q6apm_hostless_register_cfg(struct q6apm_hostless *session, const void *data
 }
 EXPORT_SYMBOL_GPL(q6apm_hostless_register_cfg);
 
+int q6apm_hostless_register_event(struct q6apm_hostless *session, u32 module_iid,
+				  u32 event_id, bool is_register,
+				  const void *cfg, size_t cfg_size)
+{
+	struct apm_module_register_events *event;
+	size_t payload_size;
+	void *p;
+
+	if (!module_iid || (cfg_size && !cfg))
+		return -EINVAL;
+	if (cfg_size > 16384)
+		return -E2BIG;
+	guard(mutex)(&session->lock);
+	if (!q6apm_hostless_idle(session))
+		return -EINPROGRESS;
+	if (!READ_ONCE(session->ready))
+		return -EBUSY;
+
+	payload_size = ALIGN(sizeof(*event) + cfg_size, 8);
+	struct gpr_pkt *packet __free(kfree) =
+		audioreach_alloc_cmd_pkt(payload_size, APM_CMD_REGISTER_MODULE_EVENTS, 0,
+					 session->port->id, module_iid);
+	if (IS_ERR(packet))
+		return PTR_ERR(packet);
+
+	p = (void *)packet + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
+	event = p;
+	event->module_instance_id = module_iid;
+	event->event_id = event_id;
+	event->is_register = is_register ? 1 : 0;
+	event->event_config_payload_size = cfg_size;
+	if (cfg_size)
+		memcpy(event + 1, cfg, cfg_size);
+
+	return q6apm_hostless_send(session, packet);
+}
+EXPORT_SYMBOL_GPL(q6apm_hostless_register_event);
+
 int q6apm_hostless_prepare(struct q6apm_hostless *session)
 {
 	int ret;
@@ -780,8 +862,18 @@ int q6apm_hostless_destroy(struct q6apm_hostless *session)
 		if (READ_ONCE(buffer->register_pending)) {
 			ret = q6apm_hostless_oob(session, buffer, APM_CMD_DEREGISTER_CFG,
 						 APM_MODULE_INSTANCE_ID);
-			if (ret)
+			if (ret == -EREMOTEIO && READ_ONCE(session->graph_pending)) {
+				/*
+				 * Some detection modules (e.g. ACD multi-model) do not
+				 * support APM_CMD_DEREGISTER_CFG and release persistent
+				 * calibration when the graph closes. Close first, then unmap.
+				 */
+				ret = q6apm_hostless_graph_cmd(session, APM_CMD_GRAPH_CLOSE);
+				if (ret)
+					goto unlock;
+			} else if (ret) {
 				goto unlock;
+			}
 			WRITE_ONCE(buffer->register_pending, false);
 		}
 		if (mapped) {
@@ -805,6 +897,7 @@ int q6apm_hostless_destroy(struct q6apm_hostless *session)
 		if (ret)
 			goto unlock;
 	}
+	q6apm_hostless_set_event_cb(session, NULL, NULL);
 	gpr_free_port_sync(session->port);
 	mutex_unlock(&session->lock);
 	put_device(session->dev);

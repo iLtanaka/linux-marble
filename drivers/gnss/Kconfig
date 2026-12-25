@@ -16,6 +16,20 @@ if GNSS
 config GNSS_SERIAL
 	tristate
 
+config GNSS_BCM47765_SPI
+	tristate "Broadcom BCM47765 GNSS receiver support"
+	depends on SPI
+	help
+	  Say Y here if you have a Broadcom BCM47765 GNSS receiver connected
+	  over SPI, as found in the Google Pixel 6 and 6 Pro. The driver
+	  passes the receiver's byte stream to user space, which loads its
+	  firmware and runs it.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called gnss-bcm47765.
+
+	  If unsure, say N.
+
 config GNSS_MTK_SERIAL
 	tristate "Mediatek GNSS receiver support"
 	depends on SERIAL_DEV_BUS

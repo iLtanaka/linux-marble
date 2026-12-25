@@ -19,6 +19,7 @@
 #include <linux/bits.h>
 #include <linux/bitfield.h>
 #include <linux/devm-helpers.h>
+#include <linux/interrupt.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -253,6 +254,14 @@ static void pm7250b_chg_limit_work(struct work_struct *work)
 			      msecs_to_jiffies(CHG_LIMIT_POLL_MS));
 }
 
+static irqreturn_t pm7250b_chg_plugin_irq(int irq, void *data)
+{
+	struct pm7250b_chg *chg = data;
+
+	power_supply_changed(chg->psy);
+	return IRQ_HANDLED;
+}
+
 static int pm7250b_chg_get_property(struct power_supply *psy,
 				    enum power_supply_property psp,
 				    union power_supply_propval *val)
@@ -378,7 +387,7 @@ static int pm7250b_chg_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct pm7250b_chg *chg;
 	unsigned int cfg2, cmd, stat;
-	int ret;
+	int irq, ret;
 
 	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
 	if (!chg)
@@ -437,6 +446,22 @@ static int pm7250b_chg_probe(struct platform_device *pdev)
 	if (IS_ERR(chg->psy))
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "failed to register power supply\n");
+
+	/*
+	 * Without it nothing tells userspace about a plug or unplug, and the
+	 * state it last read stays on screen.
+	 */
+	irq = platform_get_irq_byname_optional(pdev, "usb-plugin");
+	if (irq > 0) {
+		ret = devm_request_threaded_irq(dev, irq, NULL,
+						pm7250b_chg_plugin_irq,
+						IRQF_ONESHOT, "usb-plugin", chg);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "cannot request the plug-in interrupt\n");
+	} else if (irq != -ENXIO) {
+		return dev_err_probe(dev, irq, "no plug-in interrupt\n");
+	}
 
 	if (chg->gauge)
 		schedule_delayed_work(&chg->limit_work,

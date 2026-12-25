@@ -726,15 +726,19 @@ static int ath11k_ahb_hif_suspend(struct ath11k_base *ab)
 	u32 value = 0;
 	int ret;
 
-	if (!device_may_wakeup(ab->dev))
-		return -EPERM;
+	if (!ab_ahb->smp2p_info.smem_state)
+		return -ENOENT;
 
-	wake_irq = ab->irq_num[ATH11K_PCI_IRQ_CE0_OFFSET + ATH11K_PCI_CE_WAKE_IRQ];
+	ab_ahb->irq_wake_enabled = false;
+	if (device_may_wakeup(ab->dev)) {
+		wake_irq = ab->irq_num[ATH11K_PCI_IRQ_CE0_OFFSET + ATH11K_PCI_CE_WAKE_IRQ];
 
-	ret = enable_irq_wake(wake_irq);
-	if (ret) {
-		ath11k_err(ab, "failed to enable wakeup irq :%d\n", ret);
-		return ret;
+		ret = enable_irq_wake(wake_irq);
+		if (ret) {
+			ath11k_err(ab, "failed to enable wakeup irq :%d\n", ret);
+			return ret;
+		}
+		ab_ahb->irq_wake_enabled = true;
 	}
 
 	value = u32_encode_bits(ab_ahb->smp2p_info.seq_no++,
@@ -746,6 +750,10 @@ static int ath11k_ahb_hif_suspend(struct ath11k_base *ab)
 					  ATH11K_AHB_SMP2P_SMEM_VALUE_MASK, value);
 	if (ret) {
 		ath11k_err(ab, "failed to send smp2p power save enter cmd :%d\n", ret);
+		if (ab_ahb->irq_wake_enabled) {
+			disable_irq_wake(wake_irq);
+			ab_ahb->irq_wake_enabled = false;
+		}
 		return ret;
 	}
 
@@ -761,15 +769,18 @@ static int ath11k_ahb_hif_resume(struct ath11k_base *ab)
 	u32 value = 0;
 	int ret;
 
-	if (!device_may_wakeup(ab->dev))
-		return -EPERM;
+	if (!ab_ahb->smp2p_info.smem_state)
+		return -ENOENT;
 
-	wake_irq = ab->irq_num[ATH11K_PCI_IRQ_CE0_OFFSET + ATH11K_PCI_CE_WAKE_IRQ];
+	if (ab_ahb->irq_wake_enabled) {
+		wake_irq = ab->irq_num[ATH11K_PCI_IRQ_CE0_OFFSET + ATH11K_PCI_CE_WAKE_IRQ];
 
-	ret = disable_irq_wake(wake_irq);
-	if (ret) {
-		ath11k_err(ab, "failed to disable wakeup irq: %d\n", ret);
-		return ret;
+		ret = disable_irq_wake(wake_irq);
+		if (ret) {
+			ath11k_err(ab, "failed to disable wakeup irq: %d\n", ret);
+			return ret;
+		}
+		ab_ahb->irq_wake_enabled = false;
 	}
 
 	reinit_completion(&ab->wow.wakeup_completed);
@@ -782,7 +793,7 @@ static int ath11k_ahb_hif_resume(struct ath11k_base *ab)
 	ret = qcom_smem_state_update_bits(ab_ahb->smp2p_info.smem_state,
 					  ATH11K_AHB_SMP2P_SMEM_VALUE_MASK, value);
 	if (ret) {
-		ath11k_err(ab, "failed to send smp2p power save enter cmd :%d\n", ret);
+		ath11k_err(ab, "failed to send smp2p power save exit cmd :%d\n", ret);
 		return ret;
 	}
 
@@ -1461,10 +1472,81 @@ free_resources:
 	ath11k_ahb_free_resources(ab);
 }
 
+static int ath11k_ahb_pm_suspend(struct device *dev)
+{
+	struct ath11k_base *ab = dev_get_drvdata(dev);
+	int ret;
+
+	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
+		ath11k_dbg(ab, ATH11K_DBG_BOOT,
+			   "boot skipping ahb suspend as qmi is not initialised\n");
+		return 0;
+	}
+
+	ret = ath11k_core_suspend(ab);
+	if (ret && ret != -EOPNOTSUPP)
+		ath11k_warn(ab, "failed to suspend core: %d\n", ret);
+
+	return 0;
+}
+
+static int ath11k_ahb_pm_resume(struct device *dev)
+{
+	struct ath11k_base *ab = dev_get_drvdata(dev);
+	int ret;
+
+	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
+		ath11k_dbg(ab, ATH11K_DBG_BOOT,
+			   "boot skipping ahb resume as qmi is not initialised\n");
+		return 0;
+	}
+
+	ret = ath11k_core_resume(ab);
+	if (ret == -EOPNOTSUPP)
+		return 0;
+	if (ret)
+		ath11k_warn(ab, "failed to resume core: %d\n", ret);
+
+	return ret;
+}
+
+static int ath11k_ahb_pm_suspend_late(struct device *dev)
+{
+	struct ath11k_base *ab = dev_get_drvdata(dev);
+	int ret;
+
+	ret = ath11k_core_suspend_late(ab);
+	if (ret && ret != -EOPNOTSUPP)
+		ath11k_warn(ab, "failed to late suspend core: %d\n", ret);
+
+	return 0;
+}
+
+static int ath11k_ahb_pm_resume_early(struct device *dev)
+{
+	struct ath11k_base *ab = dev_get_drvdata(dev);
+	int ret;
+
+	ret = ath11k_core_resume_early(ab);
+	if (ret == -EOPNOTSUPP)
+		return 0;
+	if (ret)
+		ath11k_warn(ab, "failed to early resume core: %d\n", ret);
+
+	return ret;
+}
+
+static const struct dev_pm_ops ath11k_ahb_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(ath11k_ahb_pm_suspend, ath11k_ahb_pm_resume)
+	LATE_SYSTEM_SLEEP_PM_OPS(ath11k_ahb_pm_suspend_late,
+				 ath11k_ahb_pm_resume_early)
+};
+
 static struct platform_driver ath11k_ahb_driver = {
 	.driver = {
 		.name = "ath11k",
 		.of_match_table = ath11k_ahb_of_match,
+		.pm = pm_sleep_ptr(&ath11k_ahb_pm_ops),
 	},
 	.probe = ath11k_ahb_probe,
 	.remove = ath11k_ahb_remove,

@@ -359,6 +359,14 @@ static const struct {
 		.name = "RFS",
 		.devsuf = "rfs",
 	},
+	[WWAN_PORT_SAHARA] = {
+		.name = "SAHARA",
+		.devsuf = "sahara",
+	},
+	[WWAN_PORT_SAHARA_EFS] = {
+		.name = "SAHARA_EFS",
+		.devsuf = "efssync",
+	},
 };
 
 static ssize_t type_show(struct device *dev, struct device_attribute *attr,

@@ -3,6 +3,8 @@
  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/dma-mapping.h>
+#include <linux/firmware/qcom/qcom_scm.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-mem2mem.h>
 
@@ -527,13 +529,91 @@ void iris_get_internal_buffers(struct iris_inst *inst, u32 plane)
 		iris_fill_internal_buf_info(inst, internal_buf_type[i]);
 }
 
+/*
+ * SCM changes ownership one physical extent at a time. Only a prefix
+ * can be protected if assignment fails. Never recycle an allocation if
+ * any of its pages are still owned by the video firmware.
+ */
+static void iris_arp_release(struct device *dev, struct sg_table *sgt,
+			     size_t size, unsigned int granted)
+{
+	const struct qcom_scm_vmperm host = { QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX };
+	struct scatterlist *sg;
+	unsigned int i;
+	bool retained = false;
+
+	for_each_sg(sgt->sgl, sg, granted, i) {
+		u64 owner = BIT_ULL(QCOM_SCM_VMID_CP_NON_PIXEL);
+
+		if (qcom_scm_assign_mem(sg_phys(sg), sg->length, &owner, &host, 1))
+			retained = true;
+	}
+
+	if (retained) {
+		dev_err_ratelimited(dev, "ARP reclaim failed, retaining protected allocation\n");
+		return;
+	}
+
+	dma_free_noncontiguous(dev, size, sgt, DMA_BIDIRECTIONAL);
+}
+
+static int iris_arp_alloc(struct iris_core *core, struct iris_buffer *buf)
+{
+	const struct tz_cp_config *cp = core->iris_platform_data->tz_cp_config_data;
+	const struct qcom_scm_vmperm vpu = { QCOM_SCM_VMID_CP_NON_PIXEL, QCOM_SCM_PERM_RW };
+	struct device *dev = core->arp_dev;
+	size_t size = PAGE_ALIGN(buf->buffer_size);
+	struct scatterlist *sg;
+	struct sg_table *sgt;
+	dma_addr_t iova;
+	unsigned int i;
+	int ret;
+
+	if (!dev || !cp)
+		return -ENODEV;
+
+	/*
+	 * One contiguous IOVA backed by non-contiguous pages, with sleepable
+	 * page-table allocation for SCM. On the dma-noncoherent secure CB,
+	 * dma_alloc_noncontiguous() cleans the zeroed pages to PoC; sync for
+	 * CPU as well to invalidate any remaining cache lines before lending
+	 * the pages exclusively to VMID_CP_NON_PIXEL.
+	 */
+	sgt = dma_alloc_noncontiguous(dev, size, DMA_BIDIRECTIONAL, GFP_KERNEL | __GFP_ZERO, 0);
+	if (!sgt)
+		return -ENOMEM;
+
+	iova = sg_dma_address(sgt->sgl);
+	if (iova < cp->cp_nonpixel_start || size > cp->cp_nonpixel_size ||
+	    iova - cp->cp_nonpixel_start > cp->cp_nonpixel_size - size) {
+		dma_free_noncontiguous(dev, size, sgt, DMA_BIDIRECTIONAL);
+		return -ERANGE;
+	}
+
+	dma_sync_sgtable_for_cpu(dev, sgt, DMA_BIDIRECTIONAL);
+
+	for_each_sgtable_sg(sgt, sg, i) {
+		u64 owner = BIT_ULL(QCOM_SCM_VMID_HLOS);
+
+		ret = qcom_scm_assign_mem(sg_phys(sg), sg->length, &owner, &vpu, 1);
+		if (ret) {
+			iris_arp_release(dev, sgt, size, i);
+			return ret;
+		}
+	}
+
+	buf->arp = sgt;
+	buf->device_addr = iova;
+	return 0;
+}
+
 static int iris_create_internal_buffer(struct iris_inst *inst,
 				       enum iris_buffer_type buffer_type, u32 index)
 {
 	struct iris_buffers *buffers = &inst->buffers[buffer_type];
-	struct iris_core *core = inst->core;
 	struct device *dev = iris_get_cb_dev(inst, buffer_type);
 	struct iris_buffer *buffer;
+	int ret;
 
 	if (!buffers->size)
 		return 0;
@@ -547,33 +627,21 @@ static int iris_create_internal_buffer(struct iris_inst *inst,
 	buffer->index = index;
 	buffer->buffer_size = buffers->size;
 
-	if (buffer_type == BUF_ARP && core->arp.required &&
-	    !iris_arp_pool_enabled(core)) {
-		dev_err(core->dev, "ARP pool unavailable, refusing encoder session\n");
+	if (buffer_type == BUF_ARP && inst->domain == ENCODER &&
+	    inst->core->iris_platform_data->isolated_arp) {
+		ret = iris_arp_alloc(inst->core, buffer);
+	} else {
+		buffer->dma_attrs = DMA_ATTR_WRITE_COMBINE | DMA_ATTR_NO_KERNEL_MAPPING;
+		buffer->kvaddr = dma_alloc_attrs(dev, buffer->buffer_size,
+						 &buffer->device_addr, GFP_KERNEL,
+						 buffer->dma_attrs);
+		ret = buffer->kvaddr ? 0 : -ENOMEM;
+	}
+	if (ret) {
 		kfree(buffer);
-		return -ENODEV;
+		return ret;
 	}
 
-	if (buffer_type == BUF_ARP && iris_arp_pool_enabled(core)) {
-		int ret = iris_arp_alloc(inst, buffer);
-
-		if (ret) {
-			kfree(buffer);
-			return ret;
-		}
-		goto out;
-	}
-
-	buffer->dma_attrs = DMA_ATTR_WRITE_COMBINE | DMA_ATTR_NO_KERNEL_MAPPING;
-
-	buffer->kvaddr = dma_alloc_attrs(dev, buffer->buffer_size,
-					 &buffer->device_addr, GFP_KERNEL, buffer->dma_attrs);
-	if (!buffer->kvaddr) {
-		kfree(buffer);
-		return -ENOMEM;
-	}
-
-out:
 	list_add_tail(&buffer->list, &buffers->list);
 
 	return 0;
@@ -655,8 +723,7 @@ int iris_queue_internal_buffers(struct iris_inst *inst, u32 plane)
 				continue;
 			if (buffer->attr & BUF_ATTR_QUEUED)
 				continue;
-			if (buffer->type == BUF_DPB && inst->domain == DECODER &&
-			    inst->state != IRIS_INST_STREAMING) {
+			if (buffer->type == BUF_DPB && inst->state != IRIS_INST_STREAMING) {
 				buffer->attr |= BUF_ATTR_DEFERRED;
 				continue;
 			}
@@ -671,12 +738,13 @@ int iris_queue_internal_buffers(struct iris_inst *inst, u32 plane)
 
 void iris_destroy_internal_buffer(struct iris_inst *inst, struct iris_buffer *buffer)
 {
-	struct iris_core *core = inst->core;
 	struct device *dev = iris_get_cb_dev(inst, buffer->type);
 
 	list_del(&buffer->list);
-	if (buffer->type == BUF_ARP && iris_arp_pool_enabled(core))
-		iris_arp_free(inst, buffer);
+	if (buffer->arp)
+		iris_arp_release(inst->core->arp_dev, buffer->arp,
+				 PAGE_ALIGN(buffer->buffer_size),
+				 buffer->arp->orig_nents);
 	else
 		dma_free_attrs(dev, buffer->buffer_size, buffer->kvaddr,
 			       buffer->device_addr, buffer->dma_attrs);

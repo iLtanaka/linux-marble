@@ -592,19 +592,19 @@
 				samsung,ext-control = <S2MPG11_EXTCTRL_UFS_EN>;
 			};
 
-			ldo9s {
+			s2mpg11_ldo9s: ldo9s {
 				regulator-name = "vdd_gnss";
 				regulator-min-microvolt = <725000>;
 				regulator-max-microvolt = <1300000>;
 			};
 
-			ldo10s {
+			s2mpg11_ldo10s: ldo10s {
 				regulator-name = "vdd_gnss_rf";
 				regulator-min-microvolt = <1600000>;
 				regulator-max-microvolt = <1950000>;
 			};
 
-			ldo11s {
+			s2mpg11_ldo11s: ldo11s {
 				regulator-name = "vdd_gnss_aux";
 				regulator-min-microvolt = <1600000>;
 				regulator-max-microvolt = <1950000>;
@@ -834,6 +834,12 @@
 		samsung,pin-pud = <GS101_PIN_PULL_UP>;
 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
 	};
+
+	gnss_host_req: gnss-host-req-pins {
+		samsung,pins = "gpa6-4";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
 };
 
 &pinctrl_gpio_alive {
@@ -864,8 +870,69 @@
 	};
 };
 
+&pinctrl_peric0 {
+	gnss_mcu_resp: gnss-mcu-resp-pins {
+		samsung,pins = "gpp0-0";
+		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+	};
+
+	gnss_nstandby: gnss-nstandby-pins {
+		samsung,pins = "gpp0-2";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	gnss_mcu_req: gnss-mcu-req-pins {
+		samsung,pins = "gpp1-1";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+	};
+
+	spi5_cs_gpio: spi5-cs-gpio-pins {
+		samsung,pins = "gpp10-3";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+};
+
 &serial_0 {
 	status = "okay";
+};
+
+/*
+ * The receiver does not see the controller's own chip select (MISO stays
+ * low), so it is driven as a GPIO and held for each message.
+ */
+&spi_5 {
+	pinctrl-0 = <&spi5_bus>, <&spi5_cs_gpio>;
+	cs-gpios = <&gpp10 3 GPIO_ACTIVE_LOW>;
+
+	status = "okay";
+
+	gnss@0 {
+		compatible = "brcm,bcm47765";
+		reg = <0>;
+		spi-max-frequency = <26000000>;
+		spi-cpol;
+		spi-cpha;
+		interrupts-extended = <&gpa6 4 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-0 = <&gnss_host_req>, <&gnss_mcu_req>,
+			    <&gnss_mcu_resp>, <&gnss_nstandby>;
+		pinctrl-names = "default";
+		enable-gpios = <&gpp0 2 GPIO_ACTIVE_HIGH>;
+		host-req-gpios = <&gpa6 4 GPIO_ACTIVE_HIGH>;
+		mcu-req-gpios = <&gpp1 1 GPIO_ACTIVE_HIGH>;
+		mcu-resp-gpios = <&gpp0 0 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&s2mpg11_ldo9s>;
+		vdd-rf-supply = <&s2mpg11_ldo10s>;
+		vdd-aux-supply = <&s2mpg11_ldo11s>;
+
+		controller-data {
+			samsung,spi-feedback-delay = <1>;
+		};
+	};
 };
 
 &ufs_0 {
@@ -921,6 +988,12 @@
 
 &usi_uart {
 	samsung,clkreq-on; /* needed for UART mode */
+
+	status = "okay";
+};
+
+&usi5 {
+	samsung,mode = <USI_MODE_SPI>;
 
 	status = "okay";
 };

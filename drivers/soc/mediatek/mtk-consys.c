@@ -17,6 +17,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -26,9 +27,13 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/soc/mediatek/mtk-consys.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
+
+#define MTK_SIP_KERNEL_CCCI_CONTROL	MTK_SIP_SMC_CMD(0x505)
+#define CCCI_SMC_MD_FLIGHT_MODE_SET	7
 
 #define MTK_SIP_KERNEL_CONNSYS_CONTROL	MTK_SIP_SMC_CMD(0x534)
 
@@ -94,6 +99,12 @@ enum mtk_consys_clock_type {
 #define MT6877_SPI_TOP_WRITE_CMD	0xa000
 #define MT6877_SPI_TOP_READ_CMD		0xb000
 
+/* SPM registers used to enable the 26 MHz DCXO RF clock (srclken_o1) */
+#define MT6877_SPM_POWERON_CONFIG_EN	0x000
+#define MT6877_SPM_POWERON_CONFIG_KEY	0x0b160001
+#define MT6877_SPM_POWER_ON_VAL1	0x008
+#define MT6877_SPM_SRCLKEN_O1		BIT(15)
+
 static const char * const mt6897_consys_radio_supplies[] = {
 	"vant18", "vcn33-1", "vcn33-2",
 };
@@ -121,6 +132,7 @@ struct mtk_consys {
 	const struct mtk_consys_soc_data *data;
 	struct regulator *vrf_io18;
 	struct regulator *vcn13;
+	struct regulator *vcn33_2;
 	struct regulator_bulk_data *radio_supplies;
 	struct pinctrl *pinctrl;
 	struct pinctrl_state *pins_default;
@@ -132,6 +144,7 @@ struct mtk_consys {
 	void __iomem *base;
 	void __iomem *toprgu_conn;
 	void __iomem *srclken_rc;
+	struct regmap *spm;
 	void __iomem *emi_base;
 	phys_addr_t emi_phys;
 	resource_size_t emi_size;
@@ -820,6 +833,23 @@ static int mt6877_consys_conninfra_on(struct mtk_consys *consys,
 	if (ret)
 		goto err_pins;
 
+	/*
+	 * Ensure the 26 MHz DCXO RF clock buffer is active for the MT6635
+	 * A-die even when the cellular modem is not powered on.
+	 */
+	if (consys->spm) {
+		struct arm_smccc_res res;
+
+		regmap_write(consys->spm, MT6877_SPM_POWERON_CONFIG_EN,
+			     MT6877_SPM_POWERON_CONFIG_KEY);
+		regmap_update_bits(consys->spm, MT6877_SPM_POWER_ON_VAL1,
+				   MT6877_SPM_SRCLKEN_O1,
+				   MT6877_SPM_SRCLKEN_O1);
+		arm_smccc_smc(MTK_SIP_KERNEL_CCCI_CONTROL,
+			      CCCI_SMC_MD_FLIGHT_MODE_SET, 0, 0, 0, 0, 0, 0,
+			      &res);
+	}
+
 	ret = mt6877_polling_chipid(consys);
 	if (ret)
 		goto err_pm;
@@ -842,8 +872,17 @@ static int mt6877_consys_conninfra_on(struct mtk_consys *consys,
 	if (ret)
 		goto err_pm;
 
+	if (consys->vcn33_2) {
+		ret = regulator_enable(consys->vcn33_2);
+		if (ret)
+			goto err_radio;
+	}
+
 	return 0;
 
+err_radio:
+	regulator_bulk_disable(consys->data->num_radio_supplies,
+			       consys->radio_supplies);
 err_pm:
 	pm_runtime_put_sync(consys->dev);
 err_pins:
@@ -858,6 +897,8 @@ err_vrf_io18:
 
 static void mt6877_consys_conninfra_off(struct mtk_consys *consys)
 {
+	if (consys->vcn33_2)
+		regulator_disable(consys->vcn33_2);
 	regulator_bulk_disable(consys->data->num_radio_supplies,
 			       consys->radio_supplies);
 	pm_runtime_put_sync(consys->dev);
@@ -920,6 +961,20 @@ static int mt6877_consys_probe(struct mtk_consys *consys,
 		if (!consys->srclken_rc)
 			return -ENOMEM;
 		consys->rc_mode = !!(readl(consys->srclken_rc + 0x4) & BIT(0));
+	}
+
+	consys->spm = syscon_regmap_lookup_by_phandle_optional(dev->of_node,
+							       "mediatek,spm");
+	if (IS_ERR(consys->spm))
+		return dev_err_probe(dev, PTR_ERR(consys->spm),
+				     "Cannot get SPM syscon\n");
+
+	consys->vcn33_2 = devm_regulator_get_optional(dev, "vcn33-2");
+	if (IS_ERR(consys->vcn33_2)) {
+		if (PTR_ERR(consys->vcn33_2) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(consys->vcn33_2),
+					     "Cannot get the vcn33-2 supply\n");
+		consys->vcn33_2 = NULL;
 	}
 
 	mem_np = of_parse_phandle(dev->of_node, "memory-region", 0);
@@ -1167,10 +1222,58 @@ static int mtk_consys_probe(struct platform_device *pdev)
 	return devm_of_platform_populate(dev);
 }
 
+static int mt6897_consys_probe(struct mtk_consys *consys,
+			       struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *mem_np;
+	struct reserved_mem *rmem;
+
+	mem_np = of_parse_phandle(dev->of_node, "memory-region", 0);
+	if (!mem_np)
+		return 0;
+
+	rmem = of_reserved_mem_lookup(mem_np);
+	of_node_put(mem_np);
+	if (!rmem)
+		return dev_err_probe(dev, -ENODEV,
+				     "Cannot look up consys EMI reserved memory\n");
+
+	consys->emi_phys = rmem->base;
+	consys->emi_size = rmem->size;
+	consys->emi_base = devm_ioremap_wc(dev, rmem->base, rmem->size);
+	if (!consys->emi_base)
+		return -ENOMEM;
+
+	return 0;
+}
+
+/**
+ * mtk_consys_emi_iomem() - get a mapped window into consys EMI memory
+ * @consys: the connectivity subsystem
+ * @offset: offset within the consys EMI reserved region
+ * @len: window size in bytes
+ *
+ * Return: __iomem pointer to the window, or an ERR_PTR() on error.
+ */
+void __iomem *mtk_consys_emi_iomem(struct mtk_consys *consys, u32 offset,
+				   size_t len)
+{
+	if (!consys->emi_base)
+		return ERR_PTR(-ENODEV);
+
+	if ((u64)offset + len > consys->emi_size)
+		return ERR_PTR(-EINVAL);
+
+	return consys->emi_base + offset;
+}
+EXPORT_SYMBOL_GPL(mtk_consys_emi_iomem);
+
 static const struct mtk_consys_soc_data mt6897_consys_data = {
 	.vrf_supply = "vrf-io18",
 	.radio_supplies = mt6897_consys_radio_supplies,
 	.num_radio_supplies = ARRAY_SIZE(mt6897_consys_radio_supplies),
+	.probe = mt6897_consys_probe,
 	.conninfra_on = mt6897_consys_conninfra_on,
 	.conninfra_off = mt6897_consys_conninfra_off,
 	.conninfra_update = mt6897_consys_conninfra_update,

@@ -36,6 +36,19 @@ static const struct qcom_cc_desc lpass_audiocc_sc8280xp_reset_desc = {
 	.num_resets = ARRAY_SIZE(lpass_audiocc_sc8280xp_resets),
 };
 
+/* SM8350 keeps all SoundWire clock gates in the audio CSR block */
+static const struct qcom_reset_map lpass_audiocc_sm8350_resets[] = {
+	[0] = { 0xa0, 1 },	/* LPASS_AUDIO_SWR_RX_CGCR */
+	[1] = { 0xa8, 1 },	/* LPASS_AUDIO_SWR_TX_CGCR */
+	[2] = { 0xb0, 1 },	/* LPASS_AUDIO_SWR_WSA_CGCR */
+};
+
+static const struct qcom_cc_desc lpass_audiocc_sm8350_reset_desc = {
+	.config = &lpass_audiocc_sc8280xp_regmap_config,
+	.resets = lpass_audiocc_sm8350_resets,
+	.num_resets = ARRAY_SIZE(lpass_audiocc_sm8350_resets),
+};
+
 static const struct qcom_reset_map lpasscc_sc8280xp_resets[] = {
 	[LPASS_AUDIO_SWR_TX_CGCR] = { 0xc010, 1 },
 };
@@ -61,6 +74,9 @@ static const struct of_device_id lpasscc_sc8280xp_match_table[] = {
 	}, {
 		.compatible = "qcom,sc8280xp-lpasscc",
 		.data = &lpasscc_sc8280xp_reset_desc,
+	}, {
+		.compatible = "qcom,sm8350-lpassaudiocc",
+		.data = &lpass_audiocc_sm8350_reset_desc,
 	},
 	{ }
 };

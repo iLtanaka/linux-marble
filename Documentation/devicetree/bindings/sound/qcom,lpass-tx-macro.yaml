@@ -45,6 +45,13 @@ properties:
     minItems: 3
     maxItems: 5
 
+  qcom,driver-clock-order:
+    type: boolean
+    description:
+      Manage the clocks through the macro driver's existing references and
+      enable them in codec-resource-first order instead of using generic
+      PM clock ordering.
+
   clock-output-names:
     maxItems: 1
 
@@ -59,6 +66,18 @@ properties:
   qcom,dmic-sample-rate:
     description: dmic sample rate
     $ref: /schemas/types.yaml#/definitions/uint32
+
+  qcom,swr-wakeup-tcsr:
+    description:
+      TCSR register and bit that must be set while the SoundWire clock is
+      off, so that a slave's wake request reaches the SoundWire master's
+      wake interrupt.
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    items:
+      - items:
+          - description: phandle to the TCSR syscon
+          - description: register offset
+          - description: bit number
 
 required:
   - compatible

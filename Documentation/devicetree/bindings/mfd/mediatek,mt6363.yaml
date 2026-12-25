@@ -32,6 +32,7 @@ properties:
       - mediatek,mt6363
       - mediatek,mt6368
       - mediatek,mt6373
+      - mediatek,mt6685
 
   reg:
     maxItems: 1
@@ -62,6 +63,10 @@ patternProperties:
   "^adc@[0-9a-f]+$":
     type: object
     $ref: /schemas/iio/adc/mediatek,mt6359-auxadc.yaml#
+
+  "^rtc@[0-9a-f]+$":
+    type: object
+    $ref: /schemas/rtc/mediatek,mt6685-rtc.yaml#
 
   "^regulators@[0-9a-f]+$":
     type: object

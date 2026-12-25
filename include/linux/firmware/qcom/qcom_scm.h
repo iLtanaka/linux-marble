@@ -182,11 +182,29 @@ int qcom_scm_shm_bridge_delete(u64 handle);
 
 #ifdef CONFIG_QCOM_QSEECOM
 
+typedef int (*qcom_scm_qseecom_listener_cb)(u32 listener_id, void *ctx);
+
+bool qcom_scm_qseecom_available(void);
 int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id);
 int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
 			      void *rsp, size_t rsp_size);
+int qcom_scm_qseecom_app_send_cb(u32 app_id, void *req, size_t req_size,
+				 void *rsp, size_t rsp_size,
+				 qcom_scm_qseecom_listener_cb cb, void *ctx);
+int qcom_scm_qseecom_listener_register(u32 listener_id, void *buf, size_t size);
+int qcom_scm_qseecom_listener_unregister(u32 listener_id);
+int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len, size_t img_len,
+			       u32 *app_id, qcom_scm_qseecom_listener_cb cb, void *ctx);
+int qcom_scm_qseecom_app_shutdown(u32 app_id);
 
 #else /* CONFIG_QCOM_QSEECOM */
+
+typedef int (*qcom_scm_qseecom_listener_cb)(u32 listener_id, void *ctx);
+
+static inline bool qcom_scm_qseecom_available(void)
+{
+	return false;
+}
 
 static inline int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id)
 {
@@ -196,6 +214,39 @@ static inline int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id)
 static inline int qcom_scm_qseecom_app_send(u32 app_id,
 					    void *req, size_t req_size,
 					    void *rsp, size_t rsp_size)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_app_send_cb(u32 app_id,
+					       void *req, size_t req_size,
+					       void *rsp, size_t rsp_size,
+					       qcom_scm_qseecom_listener_cb cb,
+					       void *ctx)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_listener_register(u32 listener_id,
+						     void *buf, size_t size)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_listener_unregister(u32 listener_id)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_app_start(const void *img, size_t mdt_len,
+					     size_t img_len, u32 *app_id,
+					     qcom_scm_qseecom_listener_cb cb,
+					     void *ctx)
+{
+	return -EINVAL;
+}
+
+static inline int qcom_scm_qseecom_app_shutdown(u32 app_id)
 {
 	return -EINVAL;
 }

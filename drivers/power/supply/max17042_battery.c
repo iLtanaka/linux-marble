@@ -121,6 +121,7 @@ static enum power_supply_property max17042_battery_props[] = {
 	POWER_SUPPLY_PROP_SCOPE,
 	POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 	// these two have to be at the end on the list
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CURRENT_AVG,
@@ -259,6 +260,9 @@ out:
 health_error:
 	return ret;
 }
+
+static int max17042_get_charge_behaviour(union power_supply_propval *val);
+static int max17042_set_charge_behaviour(const union power_supply_propval *val);
 
 static int max17042_get_property(struct power_supply *psy,
 			    enum power_supply_property psp,
@@ -475,6 +479,11 @@ static int max17042_get_property(struct power_supply *psy,
 
 		val->intval = data * MAX17042_TIME_LSB;
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		ret = max17042_get_charge_behaviour(val);
+		if (ret < 0)
+			return ret;
+		break;
 	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
 		if (chip->chip_type != MAXIM_DEVICE_TYPE_MAX17055 &&
 		    chip->chip_type != MAXIM_DEVICE_TYPE_MAX77759)
@@ -496,6 +505,43 @@ static int max17042_get_property(struct power_supply *psy,
 	return 0;
 }
 
+/*
+ * Pass charge behaviour through to the charger, which owns the switch.
+ */
+#define MAX17042_CHARGER_NAME	"max77759-charger"
+
+static int max17042_get_charge_behaviour(union power_supply_propval *val)
+{
+	struct power_supply *charger;
+	int ret;
+
+	charger = power_supply_get_by_name(MAX17042_CHARGER_NAME);
+	if (!charger)
+		return -ENODEV;
+
+	ret = power_supply_get_property(charger, POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+					val);
+	power_supply_put(charger);
+
+	return ret;
+}
+
+static int max17042_set_charge_behaviour(const union power_supply_propval *val)
+{
+	struct power_supply *charger;
+	int ret;
+
+	charger = power_supply_get_by_name(MAX17042_CHARGER_NAME);
+	if (!charger)
+		return -ENODEV;
+
+	ret = power_supply_set_property(charger, POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+					val);
+	power_supply_put(charger);
+
+	return ret;
+}
+
 static int max17042_set_property(struct power_supply *psy,
 			    enum power_supply_property psp,
 			    const union power_supply_propval *val)
@@ -507,6 +553,8 @@ static int max17042_set_property(struct power_supply *psy,
 	int8_t temp;
 
 	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		return max17042_set_charge_behaviour(val);
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
 		ret = regmap_read(map, MAX17042_TALRT_Th, &data);
 		if (ret < 0)
@@ -548,6 +596,7 @@ static int max17042_property_is_writeable(struct power_supply *psy,
 	int ret;
 
 	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MAX:
 		ret = 1;
@@ -1412,6 +1461,8 @@ static const struct power_supply_desc max17042_psy_desc = {
 	.get_property	= max17042_get_property,
 	.set_property	= max17042_set_property,
 	.property_is_writeable	= max17042_property_is_writeable,
+	.charge_behaviours	= BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+				  BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.external_power_changed	= power_supply_changed,
 	.init		= max17042_init_battery,
 	.properties	= max17042_battery_props,
@@ -1424,6 +1475,8 @@ static const struct power_supply_desc max17042_no_current_sense_psy_desc = {
 	.get_property	= max17042_get_property,
 	.set_property	= max17042_set_property,
 	.property_is_writeable	= max17042_property_is_writeable,
+	.charge_behaviours	= BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+				  BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.init		= max17042_init_battery,
 	.properties	= max17042_battery_props,
 	.num_properties	= ARRAY_SIZE(max17042_battery_props) - 2,

@@ -1,0 +1,5 @@
+# OnePlus 8
+name='OnePlus 8'
+vendor=qcom
+soc=sm8250
+boot=android-v2

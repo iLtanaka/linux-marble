@@ -1,0 +1,5 @@
+# OnePlus 15 (CPH2747)
+name='OnePlus 15'
+vendor=qcom
+soc=kaanapali
+boot=android-gki

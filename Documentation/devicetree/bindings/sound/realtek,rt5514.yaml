@@ -43,8 +43,22 @@ properties:
     maxItems: 1
     description: The interrupt number to the cpu.
 
+  reset-gpios:
+    maxItems: 1
+    description: The CODEC's reset line, on the I2C interface.
+
+  handshake-gpios:
+    maxItems: 1
+    description:
+      A line the AP holds high while it owns the SPI and I2S pins it shares
+      with the CODEC's DSP, on the I2C interface.
+
   realtek,dmic-init-delay-ms:
     description: Set the DMIC initial delay (ms) to wait it ready for I2C.
+
+  spi-cpha: true
+
+  spi-cpol: true
 
   spi-max-frequency: true
 

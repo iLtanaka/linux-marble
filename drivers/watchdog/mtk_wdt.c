@@ -27,7 +27,9 @@
 #include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
 #include <linux/reset-controller.h>
+#include <linux/string.h>
 #include <linux/types.h>
 #include <linux/watchdog.h>
 #include <linux/interrupt.h>
@@ -59,6 +61,10 @@
 #define WDT_SWSYSRST		0x18U
 #define WDT_SWSYS_RST_KEY	0x88000000
 
+#define WDT_NONRST_REG2		0x24
+#define WDT_NONRST2_RECOVERY	BIT(1)
+#define WDT_NONRST2_BOOTLOADER	BIT(2)
+
 #define WDT_SWSYSRST_EN		0xfc
 
 #define DRV_NAME		"mtk-wdt"
@@ -77,6 +83,7 @@ struct mtk_wdt_dev {
 	bool disable_wdt_extrst;
 	bool reset_by_toprgu;
 	bool has_swsysrst_en;
+	struct notifier_block reboot_nb;
 };
 
 struct mtk_wdt_data {
@@ -395,6 +402,30 @@ static const struct watchdog_ops mtk_wdt_ops = {
 	.restart	= mtk_wdt_restart,
 };
 
+static int mtk_wdt_reboot_notifier(struct notifier_block *nb,
+				   unsigned long action, void *data)
+{
+	struct mtk_wdt_dev *mtk_wdt =
+		container_of(nb, struct mtk_wdt_dev, reboot_nb);
+	const char *cmd = data;
+	u32 bit;
+
+	if (action != SYS_RESTART || !cmd)
+		return NOTIFY_DONE;
+
+	if (!strcmp(cmd, "bootloader") || !strcmp(cmd, "fastboot"))
+		bit = WDT_NONRST2_BOOTLOADER;
+	else if (!strcmp(cmd, "recovery"))
+		bit = WDT_NONRST2_RECOVERY;
+	else
+		return NOTIFY_DONE;
+
+	iowrite32(ioread32(mtk_wdt->wdt_base + WDT_NONRST_REG2) | bit,
+		  mtk_wdt->wdt_base + WDT_NONRST_REG2);
+
+	return NOTIFY_DONE;
+}
+
 static int mtk_wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -465,6 +496,11 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 
 	mtk_wdt->reset_by_toprgu =
 		of_property_read_bool(dev->of_node, "mediatek,reset-by-toprgu");
+
+	mtk_wdt->reboot_nb.notifier_call = mtk_wdt_reboot_notifier;
+	err = devm_register_reboot_notifier(dev, &mtk_wdt->reboot_nb);
+	if (err)
+		dev_warn(dev, "failed to register reboot notifier: %d\n", err);
 
 	return 0;
 }

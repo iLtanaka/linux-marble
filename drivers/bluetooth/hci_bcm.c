@@ -26,6 +26,7 @@
 #include <linux/dmi.h>
 #include <linux/pm_runtime.h>
 #include <linux/serdev.h>
+#include <linux/delay.h>
 
 #include <net/bluetooth/bluetooth.h>
 #include <net/bluetooth/hci_core.h>
@@ -54,6 +55,7 @@
  * @no_early_set_baudrate: Disallow set baudrate before driver setup()
  * @drive_rts_on_open: drive RTS signal on ->open() when platform requires it
  * @no_uart_clock_set: UART clock set command for >3Mbps mode is unavailable
+ * @baudrate_retry_after_reset: retry baudrate change after reset
  * @max_autobaud_speed: max baudrate supported by device in autobaud mode
  * @max_speed: max baudrate supported
  */
@@ -61,6 +63,7 @@ struct bcm_device_data {
 	bool	no_early_set_baudrate;
 	bool	drive_rts_on_open;
 	bool	no_uart_clock_set;
+	bool	baudrate_retry_after_reset;
 	u32	max_autobaud_speed;
 	u32	max_speed;
 };
@@ -105,6 +108,7 @@ struct bcm_device_data {
  * @no_early_set_baudrate: don't set_baudrate before setup()
  * @drive_rts_on_open: drive RTS signal on ->open() when platform requires it
  * @no_uart_clock_set: UART clock set command for >3Mbps mode is unavailable
+ * @baudrate_retry_after_reset: retry the baud rate change after a reset
  * @pcm_int_params: keep the initial PCM configuration
  * @use_autobaud_mode: start Bluetooth device in autobaud mode
  * @max_autobaud_speed: max baudrate supported by device in autobaud mode
@@ -146,6 +150,7 @@ struct bcm_device {
 	bool			no_early_set_baudrate;
 	bool			drive_rts_on_open;
 	bool			no_uart_clock_set;
+	bool			baudrate_retry_after_reset;
 	bool			use_autobaud_mode;
 	u8			pcm_int_params[5];
 	u32			max_autobaud_speed;
@@ -213,6 +218,22 @@ static int bcm_set_baudrate(struct hci_uart *hu, unsigned int speed)
 	 */
 	skb = __hci_cmd_sync(hdev, 0xfc18, sizeof(param), &param,
 			     HCI_INIT_TIMEOUT);
+	if (PTR_ERR_OR_ZERO(skb) == -ETIMEDOUT && bcm->dev &&
+	    bcm->dev->baudrate_retry_after_reset) {
+		/*
+		 * The BCM4389 can ignore the baud rate change after the first
+		 * HCI_Reset, yet still answer a second reset and accept it.
+		 */
+		bt_dev_warn(hdev, "BCM: baud rate change timed out, retrying after reset");
+		skb = __hci_cmd_sync(hdev, HCI_OP_RESET, 0, NULL,
+				     HCI_INIT_TIMEOUT);
+		if (!IS_ERR(skb)) {
+			kfree_skb(skb);
+			msleep(100);
+			skb = __hci_cmd_sync(hdev, 0xfc18, sizeof(param),
+					     &param, HCI_INIT_TIMEOUT);
+		}
+	}
 	if (IS_ERR(skb)) {
 		int err = PTR_ERR(skb);
 		bt_dev_err(hdev, "BCM: failed to write update baudrate (%d)",
@@ -1558,6 +1579,7 @@ static int bcm_serdev_probe(struct serdev_device *serdev)
 		bcmdev->no_early_set_baudrate = data->no_early_set_baudrate;
 		bcmdev->drive_rts_on_open = data->drive_rts_on_open;
 		bcmdev->no_uart_clock_set = data->no_uart_clock_set;
+		bcmdev->baudrate_retry_after_reset = data->baudrate_retry_after_reset;
 		if (data->max_speed && bcmdev->oper_speed > data->max_speed)
 			bcmdev->oper_speed = data->max_speed;
 	}
@@ -1581,6 +1603,11 @@ static struct bcm_device_data bcm43438_device_data = {
 	.drive_rts_on_open = true,
 };
 
+static struct bcm_device_data bcm4389_device_data = {
+	.drive_rts_on_open = true,
+	.baudrate_retry_after_reset = true,
+};
+
 static struct bcm_device_data cyw4373a0_device_data = {
 	.no_uart_clock_set = true,
 };
@@ -1599,7 +1626,7 @@ static const struct of_device_id bcm_bluetooth_of_match[] = {
 	{ .compatible = "brcm,bcm43430a1-bt" },
 	{ .compatible = "brcm,bcm43438-bt", .data = &bcm43438_device_data },
 	{ .compatible = "brcm,bcm4349-bt", .data = &bcm43438_device_data },
-	{ .compatible = "brcm,bcm4389-bt", .data = &bcm43438_device_data },
+	{ .compatible = "brcm,bcm4389-bt", .data = &bcm4389_device_data },
 	{ .compatible = "brcm,bcm43540-bt", .data = &bcm4354_device_data },
 	{ .compatible = "brcm,bcm4335a0" },
 	{ .compatible = "brcm,bcm4384-bt" },

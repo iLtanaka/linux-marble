@@ -1,0 +1,3 @@
+# The generic chosen schema rejects Perpetua's required fdt-handoff
+# child, documented separately in arm/fdt-handoff.yaml.
+chosen: 'fdt-handoff' does not match any of the regexes: '^framebuffer', '^pinctrl-[0-9]+$'

@@ -24,6 +24,7 @@ properties:
           - const: samsung,exynos4210-chipid
       - items:
           - enum:
+              - google,gs201-chipid
               - samsung,exynos2200-chipid
               - samsung,exynos7885-chipid
               - samsung,exynos8895-chipid

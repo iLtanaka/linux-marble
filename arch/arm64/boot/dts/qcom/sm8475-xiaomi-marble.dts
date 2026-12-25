@@ -55,7 +55,8 @@
 	};
 
 	pmic-glink {
-		compatible = "qcom,sm8475-pmic-glink", "qcom,sm8450-pmic-glink", "qcom,pmic-glink";
+		compatible = "xiaomi,sm8475-pmic-glink", "qcom,sm8475-pmic-glink",
+			     "qcom,sm8450-pmic-glink", "qcom,pmic-glink";
 		#address-cells = <1>;
 		#size-cells = <0>;
 		monitored-battery = <&battery>;

@@ -120,6 +120,17 @@ config VIDEO_GC2145
 	  To compile this driver as a module, choose M here: the
 	  module will be called gc2145.
 
+config VIDEO_GC2375
+	tristate "GalaxyCore GC2375 sensor support"
+	select FW_LOADER
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the GalaxyCore
+	  GC2375 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called gc2375.
+
 config VIDEO_HI556
 	tristate "Hynix Hi-556 sensor support"
 	help
@@ -267,6 +278,19 @@ config VIDEO_IMX335
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx335.
 
+config VIDEO_IMX363
+	tristate "Sony IMX363 sensor support"
+	depends on I2C && VIDEO_DEV
+	select MEDIA_CONTROLLER
+	select V4L2_FWNODE
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony IMX363 camera.
+	  It supports 10-bit RAW capture over a MIPI CSI-2 link and is
+	  used as the main camera on the Google Pixel 5a. Say Y or M here
+	  to enable the sensor.
+
 config VIDEO_IMX355
 	tristate "Sony IMX355 sensor support"
 	select V4L2_CCI_I2C
@@ -276,6 +300,20 @@ config VIDEO_IMX355
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx355.
+
+config VIDEO_IMX481
+	tristate "Sony IMX481 sensor support"
+	depends on I2C && VIDEO_DEV
+	select FW_LOADER
+	select MEDIA_CONTROLLER
+	select V4L2_FWNODE
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony IMX481 camera.
+	  It supports 10-bit RAW capture over a MIPI CSI-2 link and is
+	  used as the ultra-wide camera on the Google Pixel 5a. Say Y or
+	  M here to enable the sensor.
 
 config VIDEO_IMX412
 	tristate "Sony IMX412 sensor support"
@@ -299,6 +337,36 @@ config VIDEO_IMX415
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx415.
 
+config VIDEO_IMX371
+	tristate "Sony IMX371 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX371 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx371.
+
+config VIDEO_IMX376
+	tristate "Sony IMX376 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX376 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx376.
+
+config VIDEO_IMX519
+	tristate "Sony IMX519 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX519 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx519.
+
 config VIDEO_IMX471
 	tristate "Sony IMX471 sensor support"
 	select V4L2_CCI_I2C
@@ -308,6 +376,39 @@ config VIDEO_IMX471
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx471.
+
+config VIDEO_IMX586
+	tristate "Sony IMX586 sensor support"
+	select FW_LOADER
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX586 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx586.
+
+config VIDEO_IMX709
+	tristate "Sony IMX709 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX709 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx709.
+
+config VIDEO_IMX906
+	tristate "Sony IMX906 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX906 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx906.
 
 config VIDEO_IMX678
 	tristate "Sony IMX678 sensor support"
@@ -319,6 +420,17 @@ config VIDEO_IMX678
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx678.
+
+config VIDEO_IMX789
+	tristate "Sony IMX789 and IMX766 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony IMX789
+	  (48 MP) and IMX766 (50 MP) cameras, which use MIPI C-PHY.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx789.
 
 config VIDEO_IMX890
 	tristate "Sony IMX890 sensor support"
@@ -905,6 +1017,16 @@ config VIDEO_S5K5BAF
 	  This is a V4L2 sensor driver for Samsung S5K5BAF 2M
 	  camera sensor with an embedded SoC image signal processor.
 
+config VIDEO_S5K5E9
+	tristate "Samsung S5K5E9 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Samsung S5K5E9YX04 5MP raw
+	  camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k5e9.
+
 config VIDEO_S5K6A3
 	tristate "Samsung S5K6A3 sensor support"
 	help
@@ -921,6 +1043,16 @@ config VIDEO_S5KGNJ
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kgnj.
 
+config VIDEO_S5KHM2
+	tristate "Samsung S5KHM2 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Samsung S5KHM2 108MP raw
+	  camera sensor on a MIPI C-PHY link.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5khm2.
+
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"
 	select V4L2_CCI_I2C
@@ -930,6 +1062,17 @@ config VIDEO_S5KJN1
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kjn1.
+
+config VIDEO_S5KJN5
+	tristate "Samsung S5KJN5 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for Samsung S5KJN5 50MP
+	  10-bit RAW MIPI CSI-2 camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5kjn5.
 
 config VIDEO_SMARTSENS_CS
 	tristate "SmartSens CS-series sensor support"
@@ -1025,10 +1168,10 @@ config VIDEO_AD5820
 	  It is used for example in Nokia N900 (RX-51).
 
 config VIDEO_LC898217
-	tristate "ON Semiconductor LC898217 lens voice coil support"
+	tristate "ON Semiconductor LC898217/LC898217XC lens voice coil support"
 	help
-	  This is a driver for the ON Semiconductor LC898217 closed-loop
-	  Hall voice coil motor lens actuator.
+	  This is a driver for the ON Semiconductor LC898217 and LC898217XC
+	  closed-loop lens voice coil motor actuators.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called lc898217.

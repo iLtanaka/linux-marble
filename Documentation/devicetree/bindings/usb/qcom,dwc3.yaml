@@ -154,6 +154,15 @@ properties:
 
   wakeup-source: true
 
+  extcon:
+    minItems: 1
+    items:
+      - description:
+          The cable, whose EXTCON_USB state stands in for VBUS in device mode,
+          and whose EXTCON_USB_HOST state selects host mode without a second
+          one
+      - description: The cable whose EXTCON_USB_HOST state selects host mode
+
 # Required child node:
 
 patternProperties:

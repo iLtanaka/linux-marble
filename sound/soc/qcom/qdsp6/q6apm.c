@@ -18,6 +18,7 @@
 #include <sound/pcm.h>
 #include "audioreach.h"
 #include "q6apm.h"
+#include "q6dsp-errno.h"
 
 /* Graph Management */
 struct apm_graph_mgmt_cmd {
@@ -27,6 +28,8 @@ struct apm_graph_mgmt_cmd {
 } __packed;
 
 #define APM_GRAPH_MGMT_PSIZE(p, n) ALIGN(struct_size(p, sub_graph_id_list, n), 8)
+#define Q6APM_SPF_POLL_MS	100
+#define Q6APM_SPF_READY_MS	5000
 
 static struct q6apm *g_apm;
 
@@ -40,6 +43,152 @@ int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
 
 	return audioreach_send_cmd_sync(&gdev->dev, gdev, &apm->result, &apm->lock,
 					NULL, &apm->wait, pkt, rsp_opcode);
+}
+
+/*
+ * Register dynamically loadable modules with the DSP's AMDB, in-band, from the
+ * APM's GPR port. @payload is an AMDB_CMD_REGISTER_MODULES payload, checked by
+ * the caller. A module the AMDB already holds (the topology loaded again
+ * without a DSP restart) counts as registered.
+ */
+int q6apm_amdb_register_modules(struct q6apm *apm, const void *payload, size_t len)
+{
+	gpr_device_t *gdev = apm->gdev;
+	u32 status;
+	int ret;
+
+	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_cmd_pkt(len,
+					AMDB_CMD_REGISTER_MODULES, 0, gdev->svc.id,
+					AMDB_MODULE_INSTANCE_ID);
+	if (IS_ERR(pkt))
+		return PTR_ERR(pkt);
+
+	memcpy((void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE, payload, len);
+
+	ret = audioreach_send_cmd_sync_status(&gdev->dev, gdev, &apm->result, &apm->lock,
+					      NULL, &apm->wait, pkt, 0, &status);
+	if (ret == -EINVAL && status == ADSP_EALREADY) {
+		dev_info(apm->dev, "AMDB: modules already registered\n");
+		ret = 0;
+	}
+
+	return ret;
+}
+
+static void q6apm_put_audioreach_graph(struct kref *ref);
+
+/*
+ * Set (APM_CMD_SET_CFG) or query (APM_CMD_GET_CFG) parameters of module
+ * instance @iid in-band, while a graph holding it is open: @params is a
+ * parameter list of that instance, checked by the caller. A query's reply,
+ * the APM_CMD_RSP_GET_CFG payload (status word and parameter list), is copied
+ * to @rsp, at most @rsp_cap bytes. Returns the reply's length for a query, 0
+ * for a set, -ENODEV when no open graph holds the module.
+ */
+int q6apm_module_params(struct q6apm *apm, u32 iid, u32 opcode, const void *params,
+			size_t len, void *rsp, size_t rsp_cap)
+{
+	const bool get = opcode == APM_CMD_GET_CFG;
+	struct audioreach_graph *graph = NULL;
+	struct audioreach_module *mod;
+	struct gpr_pkt *pkt;
+	unsigned long flags;
+	u32 token = 0;
+	int ret;
+
+	if ((opcode != APM_CMD_SET_CFG && !get) || (get && (!rsp || !rsp_cap)))
+		return -EINVAL;
+
+	if (READ_ONCE(apm->topology_uncertain))
+		return -EUCLEAN;
+
+	mutex_lock(&apm->lock);
+	mod = idr_find(&apm->modules_idr, iid);
+	if (mod && mod->container && mod->container->sub_graph &&
+	    mod->container->sub_graph->info) {
+		graph = idr_find(&apm->graph_idr, mod->container->sub_graph->info->id);
+		if (graph && !kref_get_unless_zero(&graph->refcount))
+			graph = NULL;
+	}
+	mutex_unlock(&apm->lock);
+
+	if (!graph)
+		return -ENODEV;
+
+	if (get) {
+		mutex_lock(&apm->get_cfg_mutex);
+		spin_lock_irqsave(&apm->get_cfg_lock, flags);
+		token = ++apm->get_cfg_token;
+		apm->get_cfg_buf = rsp;
+		apm->get_cfg_cap = rsp_cap;
+		apm->get_cfg_len = 0;
+		spin_unlock_irqrestore(&apm->get_cfg_lock, flags);
+	}
+
+	pkt = audioreach_alloc_apm_cmd_pkt(len, opcode, token);
+	if (IS_ERR(pkt)) {
+		ret = PTR_ERR(pkt);
+	} else {
+		memcpy((void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE, params, len);
+		ret = q6apm_send_cmd_sync(apm, pkt, get ? APM_CMD_RSP_GET_CFG : 0);
+		kfree(pkt);
+	}
+
+	if (get) {
+		spin_lock_irqsave(&apm->get_cfg_lock, flags);
+		apm->get_cfg_buf = NULL;
+		if (!ret)
+			ret = apm->get_cfg_len ? apm->get_cfg_len : -EPROTO;
+		spin_unlock_irqrestore(&apm->get_cfg_lock, flags);
+		mutex_unlock(&apm->get_cfg_mutex);
+	}
+	kref_put(&graph->refcount, q6apm_put_audioreach_graph);
+	return ret;
+}
+
+/*
+ * Keep @params, a parameter list of module instance @iid checked by the
+ * caller, for every graph that opens with the module from now on:
+ * audioreach_set_media_format() sends it after the topology's configuration.
+ * A parameter replaces those of its ID kept before. Returns what was kept
+ * until now (NULL for nothing), which the caller frees or hands back to
+ * q6apm_module_restore_params(), or an ERR_PTR.
+ */
+struct audioreach_kept_params *
+q6apm_module_keep_params(struct q6apm *apm, u32 iid, const void *params, size_t len)
+{
+	struct audioreach_kept_params *old, *kept;
+	struct audioreach_module *mod;
+
+	guard(mutex)(&apm->lock);
+	mod = idr_find(&apm->modules_idr, iid);
+	if (!mod)
+		return ERR_PTR(-ENODEV);
+
+	old = mod->kept;
+	kept = audioreach_merge_params(old, params, len);
+	if (IS_ERR(kept))
+		return kept;
+
+	WRITE_ONCE(mod->kept, kept);
+	return old;
+}
+
+/* Put back what module instance @iid kept before q6apm_module_keep_params(). */
+void q6apm_module_restore_params(struct q6apm *apm, u32 iid,
+				 struct audioreach_kept_params *kept)
+{
+	struct audioreach_module *mod;
+
+	guard(mutex)(&apm->lock);
+	mod = idr_find(&apm->modules_idr, iid);
+	if (!mod) {
+		kfree(kept);
+		return;
+	}
+
+	kfree(mod->kept);
+	WRITE_ONCE(mod->kept, kept);
 }
 
 static struct audioreach_graph *q6apm_get_audioreach_graph(struct q6apm *apm, uint32_t graph_id)
@@ -168,6 +317,48 @@ static int q6apm_get_apm_state(struct q6apm *apm)
 	q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_GET_SPF_STATE);
 
 	return apm->state;
+}
+
+/*
+ * Right after the DSP boots, the SPF drops commands without replying. Poll
+ * GET_SPF_STATE with a short timeout per try instead of the 5 s one of
+ * q6apm_send_cmd_sync(), so a dropped command does not stall the probe.
+ */
+static bool q6apm_wait_spf_ready(struct q6apm *apm)
+{
+	unsigned long timeout = jiffies + msecs_to_jiffies(Q6APM_SPF_READY_MS);
+	gpr_device_t *gdev = apm->gdev;
+
+	do {
+		struct gpr_pkt *pkt __free(kfree) =
+			audioreach_alloc_apm_cmd_pkt(0, APM_CMD_GET_SPF_STATE, 0);
+		long rc;
+
+		if (IS_ERR(pkt))
+			return false;
+
+		/* Some ADSPs answer only the port the APM service is registered on */
+		pkt->hdr.src_port = gdev->svc.id;
+
+		mutex_lock(&apm->lock);
+		apm->result.opcode = 0;
+		apm->state = 0;
+		rc = gpr_send_pkt(gdev, pkt);
+		if (rc >= 0)
+			rc = wait_event_timeout(apm->wait,
+					apm->result.opcode == APM_CMD_RSP_GET_SPF_STATE,
+					msecs_to_jiffies(Q6APM_SPF_POLL_MS));
+		mutex_unlock(&apm->lock);
+
+		if (apm->state)
+			return true;
+
+		/* A timeout has already waited, anything else backs off */
+		if (rc)
+			msleep(Q6APM_SPF_POLL_MS);
+	} while (time_before(jiffies, timeout));
+
+	return false;
 }
 
 bool q6apm_is_adsp_ready(void)
@@ -612,6 +803,11 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 			if (graph->cb)
 				graph->cb(client_event, hdr->token, data->payload, graph->priv);
 			break;
+		default:
+			client_event = APM_CLIENT_EVENT_MODULE_EVENT;
+			if (graph->cb)
+				graph->cb(client_event, hdr->token, data->payload, graph->priv);
+			break;
 		}
 
 		break;
@@ -938,6 +1134,8 @@ static int apm_probe(gpr_device_t *gdev)
 
 	mutex_init(&apm->lock);
 	mutex_init(&apm->graph_lock);
+	mutex_init(&apm->get_cfg_mutex);
+	spin_lock_init(&apm->get_cfg_lock);
 	apm->dev = dev;
 	apm->gdev = gdev;
 	init_waitqueue_head(&apm->wait);
@@ -953,7 +1151,12 @@ static int apm_probe(gpr_device_t *gdev)
 	dev_set_drvdata(dev, apm);
 	g_apm = apm;
 
-	q6apm_get_apm_state(apm);
+	/*
+	 * Once the component is registered a card can bind and send commands
+	 * at once, so wait for the SPF first.
+	 */
+	if (!q6apm_wait_spf_ready(apm))
+		dev_warn(dev, "SPF not ready\n");
 
 	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
 	if (ret < 0) {
@@ -1028,6 +1231,8 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 		case APM_CMD_SET_CFG:
 		case APM_CMD_REGISTER_CFG:
 		case APM_CMD_DEREGISTER_CFG:
+		case AMDB_CMD_REGISTER_MODULES:
+		case APM_CMD_GET_CFG:
 			apm->result.opcode = result->opcode;
 			apm->result.status = result->status;
 			if (result->status)
@@ -1060,6 +1265,26 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 			break;
 		}
 		break;
+	case APM_CMD_RSP_GET_CFG: {
+		unsigned long flags;
+		bool mine = false;
+
+		if (!data->payload || data->payload_size < (int)sizeof(u32))
+			break;
+		/* Only the reply to the query in flight, into its buffer */
+		spin_lock_irqsave(&apm->get_cfg_lock, flags);
+		if (apm->get_cfg_buf && hdr->token == apm->get_cfg_token) {
+			apm->get_cfg_len = min_t(size_t, data->payload_size, apm->get_cfg_cap);
+			memcpy(apm->get_cfg_buf, data->payload, apm->get_cfg_len);
+			apm->result.opcode = hdr->opcode;
+			apm->result.status = *(const u32 *)data->payload;
+			mine = true;
+		}
+		spin_unlock_irqrestore(&apm->get_cfg_lock, flags);
+		if (mine)
+			wake_up(&apm->wait);
+		break;
+	}
 	case APM_CMD_RSP_SHARED_MEM_MAP_REGIONS:
 		if (!data->payload || data->payload_size < (int)sizeof(*rsp))
 			break;

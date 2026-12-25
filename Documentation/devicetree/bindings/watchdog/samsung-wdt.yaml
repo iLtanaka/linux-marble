@@ -29,6 +29,10 @@ properties:
           - samsung,exynosautov920-wdt            # for Exynosautov920
       - items:
           - enum:
+              - google,gs201-wdt
+          - const: google,gs101-wdt
+      - items:
+          - enum:
               - tesla,fsd-wdt
           - const: samsung,exynos7-wdt
 

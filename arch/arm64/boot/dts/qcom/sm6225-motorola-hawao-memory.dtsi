@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
+/*
+ * Motorola Moto G42 (hawao): its memory layout, for the device tree the
+ * kernel boots and for the one its bootloader gets
+ * (sm6225-motorola-hawao-loader.dts), so both reserve the same.
+ */
+
+/* Motorola firmware places IPA/GPU-zap carveouts at 0x556xxxxx */
+/delete-node/ &pil_ipa_fw_mem;
+/delete-node/ &pil_gpu_mem;
+/* Stock ADSP carveout is 0x1e00000; the dtsi's 0x2e00000 overlaps the above */
+/delete-node/ &pil_adsp_mem;
+/* rmtfs lives where the stock kernel allocates it (uio "rmtfs" map) */
+/delete-node/ &rmtfs_mem;
+
+/ {
+	reserved-memory {
+		pil_ipa_fw_mem: memory@55600000 {
+			reg = <0x0 0x55600000 0x0 0x10000>;
+			no-map;
+		};
+
+		pil_ipa_gsi_mem: memory@55610000 {
+			reg = <0x0 0x55610000 0x0 0x5000>;
+			no-map;
+		};
+
+		pil_gpu_mem: memory@55615000 {
+			reg = <0x0 0x55615000 0x0 0x2000>;
+			no-map;
+		};
+
+		pil_adsp_mem: memory@53800000 {
+			reg = <0x0 0x53800000 0x0 0x1e00000>;
+			no-map;
+		};
+
+		/* Stock layout: 2 MiB at 0xfb101000 (uio "rmtfs" on Android) with a guard page each side */
+		rmtfs_mem: memory@fb100000 {
+			compatible = "qcom,rmtfs-mem";
+			reg = <0x0 0xfb100000 0x0 0x202000>;
+			no-map;
+
+			qcom,client-id = <1>;
+			qcom,use-guard-pages;
+			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA QCOM_SCM_VMID_NAV>;
+		};
+
+		/* Same layout as downstream so logs survive into Android and back */
+		ramoops@af000000 {
+			compatible = "ramoops";
+			reg = <0x0 0xaf000000 0x0 0xbf800>;
+			console-size = <0x40000>;
+			pmsg-size = <0x40000>;
+			record-size = <0x3f800>;
+			no-map;
+		};
+	};
+};

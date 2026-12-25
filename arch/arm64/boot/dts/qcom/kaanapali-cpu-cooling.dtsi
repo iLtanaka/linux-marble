@@ -37,7 +37,7 @@
 		};							\
 	};								\
 	cooling-maps {							\
-		cpu-map {						\
+		map-cpu {						\
 			trip = <&LABEL>;				\
 			cooling-device = <CLUSTER THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; \
 		};							\

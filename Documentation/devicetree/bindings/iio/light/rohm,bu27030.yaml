@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/light/rohm,bu27030.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ROHM BU27030NUC ambient light sensor
+
+maintainers:
+  - Doctor Logix <doctor.logix@gmail.com>
+
+description: |
+  ROHM BU27030NUC is a two-channel I2C ambient light sensor with configurable
+  gain and integration time.
+
+properties:
+  compatible:
+    const: rohm,bu27030
+
+  reg:
+    maxItems: 1
+
+  vdd-supply: true
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        light-sensor@38 {
+            compatible = "rohm,bu27030";
+            reg = <0x38>;
+            vdd-supply = <&vdd>;
+        };
+    };
+...

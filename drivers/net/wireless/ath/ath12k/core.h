@@ -949,6 +949,12 @@ struct ath12k_base {
 	bool power_save_blocked;
 	/* The host holds the link through suspend (Qualcomm PCIe DRV). */
 	bool suspend_keeps_link;
+	/*
+	 * The host powers the link off in system suspend: a device tree host
+	 * without PCIe DRV, such as a Qualcomm DWC controller. An ACPI host
+	 * (a laptop) keeps the chip in D3hot instead.
+	 */
+	bool suspend_drops_link;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct ath12k_qmi qmi;
@@ -1059,6 +1065,7 @@ struct ath12k_base {
 	atomic_t reset_count;
 	atomic_t recovery_count;
 	bool is_reset;
+	bool resuming;
 	struct completion reset_complete;
 	/* continuous recovery fail count */
 	atomic_t fail_cont_count;

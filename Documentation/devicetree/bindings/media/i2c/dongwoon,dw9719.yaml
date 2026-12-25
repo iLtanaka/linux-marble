@@ -31,6 +31,9 @@ properties:
   vdd-supply:
     description: VDD power supply
 
+  vio-supply:
+    description: I/O and I2C pull-up supply
+
   dongwoon,sac-mode:
     description: |
       Slew Rate Control mode to use: direct, LSC (Linear Slope Control) or

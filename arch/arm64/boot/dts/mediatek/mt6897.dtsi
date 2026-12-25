@@ -10,6 +10,8 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/power/mediatek,mt6897-power.h>
+#include <dt-bindings/thermal/mediatek,lvts-thermal.h>
+#include <dt-bindings/thermal/thermal.h>
 
 #include "mt6897-pinfunc.h"
 
@@ -34,6 +36,7 @@
 			enable-method = "psci";
 			performance-domains = <&performance 0>;
 			capacity-dmips-mhz = <338>;
+			#cooling-cells = <2>;
 		};
 
 		cpu1: cpu@100 {
@@ -43,6 +46,7 @@
 			enable-method = "psci";
 			performance-domains = <&performance 0>;
 			capacity-dmips-mhz = <338>;
+			#cooling-cells = <2>;
 		};
 
 		cpu2: cpu@200 {
@@ -52,6 +56,7 @@
 			enable-method = "psci";
 			performance-domains = <&performance 0>;
 			capacity-dmips-mhz = <338>;
+			#cooling-cells = <2>;
 		};
 
 		cpu3: cpu@300 {
@@ -61,6 +66,7 @@
 			enable-method = "psci";
 			performance-domains = <&performance 0>;
 			capacity-dmips-mhz = <338>;
+			#cooling-cells = <2>;
 		};
 
 		cpu4: cpu@400 {
@@ -70,6 +76,7 @@
 			enable-method = "psci";
 			performance-domains = <&performance 1>;
 			capacity-dmips-mhz = <1080>;
+			#cooling-cells = <2>;
 		};
 
 		cpu5: cpu@500 {
@@ -79,6 +86,7 @@
 			enable-method = "psci";
 			performance-domains = <&performance 1>;
 			capacity-dmips-mhz = <1080>;
+			#cooling-cells = <2>;
 		};
 
 		cpu6: cpu@600 {
@@ -88,6 +96,7 @@
 			enable-method = "psci";
 			performance-domains = <&performance 1>;
 			capacity-dmips-mhz = <1080>;
+			#cooling-cells = <2>;
 		};
 
 		cpu7: cpu@700 {
@@ -97,6 +106,7 @@
 			enable-method = "psci";
 			performance-domains = <&performance 2>;
 			capacity-dmips-mhz = <1080>;
+			#cooling-cells = <2>;
 		};
 
 		cpu-map {
@@ -138,6 +148,13 @@
 				};
 			};
 		};
+	};
+
+	clk13m: oscillator-13m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <13000000>;
+		clock-output-names = "clk13m";
 	};
 
 	clk26m: oscillator-26m {
@@ -226,6 +243,11 @@
 			};
 		};
 
+		topckgen: syscon@10000000 {
+			compatible = "mediatek,mt6897-topckgen", "syscon";
+			reg = <0 0x10000000 0 0x1000>;
+		};
+
 		pio: pinctrl@10005000 {
 			compatible = "mediatek,mt6897-pinctrl";
 			reg = <0 0x10005000 0 0x1000>,
@@ -300,11 +322,47 @@
 					bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 				};
 			};
+
+			i2c2_pins: i2c2-pins {
+				pins {
+					pinmux = <PINMUX_GPIO141__FUNC_SCL2>,
+						 <PINMUX_GPIO142__FUNC_SDA2>;
+				};
+			};
+
+			i2c6_pins: i2c6-pins {
+				pins {
+					pinmux = <PINMUX_GPIO149__FUNC_SCL6>,
+						 <PINMUX_GPIO150__FUNC_SDA6>;
+				};
+			};
+		};
+
+		apmixedsys: syscon@1000c000 {
+			compatible = "mediatek,mt6897-apmixedsys", "syscon";
+			reg = <0 0x1000c000 0 0x1000>;
 		};
 
 		ifrbus_ao: syscon@1002c000 {
 			compatible = "mediatek,mt6897-ifrbus-ao", "syscon";
 			reg = <0 0x1002c000 0 0x1000>;
+		};
+
+		lvts_ap: thermal-sensor@10315000 {
+			compatible = "mediatek,mt6897-lvts-ap";
+			reg = <0 0x10315000 0 0x1000>;
+			#thermal-sensor-cells = <1>;
+		};
+
+		lvts_mcu: thermal-sensor@10316000 {
+			compatible = "mediatek,mt6897-lvts-mcu";
+			reg = <0 0x10316000 0 0x1000>;
+			#thermal-sensor-cells = <1>;
+		};
+
+		hwv: syscon@10320000 {
+			compatible = "mediatek,mt6897-hwv", "syscon";
+			reg = <0 0x10320000 0 0x2000>;
 		};
 
 		spi2: spi@11012000 {
@@ -319,6 +377,35 @@
 			status = "disabled";
 		};
 
+		spi7: spi@11017000 {
+			compatible = "mediatek,mt6897-spi", "mediatek,mt6991-spi";
+			reg = <0 0x11017000 0 0x100>;
+			interrupts = <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&univpll_d6_d2>, <&spi2_ck>, <&spi2_ck>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			mediatek,pad-select = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		pericfg_ao: syscon@11036000 {
+			compatible = "mediatek,mt6897-pericfg-ao", "syscon";
+			reg = <0 0x11036000 0 0x1000>;
+		};
+
+		afe: audio-controller@11050000 {
+			compatible = "mediatek,mt6897-audio";
+			reg = <0 0x11050000 0 0x9000>;
+			interrupts = <GIC_SPI 257 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6897_POWER_DOMAIN_AUDIO>;
+			mediatek,topckgen = <&topckgen>;
+			mediatek,apmixedsys = <&apmixedsys>;
+			mediatek,pericfg-ao = <&pericfg_ao>;
+			#sound-dai-cells = <1>;
+			status = "disabled";
+		};
+
 		ssusb: usb@11201000 {
 			compatible = "mediatek,mt6897-mtu3", "mediatek,mtu3";
 			reg = <0 0x11201000 0 0x2e00>, <0 0x11203e00 0 0x100>;
@@ -327,6 +414,18 @@
 			phys = <&u2port0 PHY_TYPE_USB2>;
 			/* The USB3 port needs the Type-C mux, which has no driver yet. */
 			mediatek,u3p-dis-msk = <1>;
+			status = "disabled";
+		};
+
+		i2c6: i2c@11280000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11280000 0 0x1000>, <0 0x11300600 0 0x80>;
+			interrupts = <GIC_SPI 192 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 		};
 
@@ -346,6 +445,30 @@
 			mediatek,ufs-tx-skew-fix;
 			mediatek,ufs-broken-rtc;
 			mediatek,ufs-rtff-mtcmos;
+			status = "disabled";
+		};
+
+		i2c2: i2c@11b70000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11b70000 0 0x1000>, <0 0x11300300 0 0x100>;
+			interrupts = <GIC_SPI 188 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c10: i2c@11b72000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11b72000 0 0x1000>, <0 0x11300980 0 0x80>;
+			interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 		};
 
@@ -370,6 +493,18 @@
 			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		dp_tx: dp-tx@11e10000 {
+			compatible = "mediatek,mt6897-dp-tx";
+			reg = <0 0x11e10000 0 0x5000>,
+			      <0 0x10005600 0 0x4>;
+			reg-names = "dp-tx", "usb-dp-selector";
+			interrupts = <GIC_SPI 792 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6897_POWER_DOMAIN_DP_TX>;
+			mode-switch;
+			orientation-switch;
 			status = "disabled";
 		};
 
@@ -446,6 +581,7 @@
 			nvmem-cells = <&gpu_shader_present>;
 			nvmem-cell-names = "shader-present";
 			power-domains = <&gpufreq>;
+			#cooling-cells = <2>;
 			status = "disabled";
 		};
 
@@ -478,16 +614,21 @@
 
 		dpu: display-controller@14000000 {
 			compatible = "mediatek,mt6897-dpu";
-			reg = <0 0x14000000 0 0xe000>, <0 0x14200000 0 0xe000>,
-			      <0 0x14400000 0 0x3000>, <0 0x14600000 0 0x3000>;
+			reg = <0 0x14000000 0 0x19000>, <0 0x14200000 0 0x19000>,
+			      <0 0x14400000 0 0x5000>, <0 0x14600000 0 0x5000>;
 			reg-names = "dispsys0", "dispsys1", "ovlsys0", "ovlsys1";
 			interrupts = <GIC_SPI 387 IRQ_TYPE_LEVEL_HIGH 0>,
-				     <GIC_SPI 431 IRQ_TYPE_LEVEL_HIGH 0>;
-			interrupt-names = "ovl0", "ovl1";
+				     <GIC_SPI 431 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 389 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 365 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "ovl0", "ovl1", "ovl2", "dp-intf0";
 			clocks = <&mipi_tx0>, <&mipi_tx1>;
 			clock-names = "dsi0-hs", "dsi1-hs";
 			phys = <&mipi_tx0>, <&mipi_tx1>;
 			phy-names = "dsi0", "dsi1";
+			mediatek,topckgen = <&topckgen>;
+			mediatek,apmixedsys = <&apmixedsys>;
+			mediatek,hwv = <&hwv>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -497,7 +638,7 @@
 		consys: connectivity@18000000 {
 			compatible = "mediatek,mt6897-consys";
 			reg = <0 0x18000000 0 0x700000>;
-			ranges = <0 0 0x18000000 0x700000>;
+			ranges = <0 0 0x18000000 0x900000>;
 			#address-cells = <1>;
 			#size-cells = <1>;
 			power-domains = <&spm MT6897_POWER_DOMAIN_CONN>;
@@ -510,6 +651,16 @@
 				compatible = "mediatek,mt6897-wifi";
 				reg = <0 0x700000>;
 				interrupts = <GIC_SPI 889 IRQ_TYPE_LEVEL_HIGH 0>;
+				status = "disabled";
+			};
+
+			bluetooth: bluetooth@800000 {
+				compatible = "mediatek,mt6897-bt";
+				reg = <0x800000 0x21000>,
+				      <0x0 0x80000>;
+				reg-names = "bgfsys", "conninfra";
+				interrupts = <GIC_SPI 614 IRQ_TYPE_LEVEL_HIGH 0>;
+				interrupt-names = "sw";
 				status = "disabled";
 			};
 		};
@@ -527,6 +678,16 @@
 
 				power-domain@MT6897_POWER_DOMAIN_CONN {
 					reg = <MT6897_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6897_POWER_DOMAIN_AUDIO {
+					reg = <MT6897_POWER_DOMAIN_AUDIO>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6897_POWER_DOMAIN_DP_TX {
+					reg = <MT6897_POWER_DOMAIN_DP_TX>;
 					#power-domain-cells = <0>;
 				};
 			};
@@ -549,6 +710,14 @@
 			status = "disabled";
 		};
 
+		systimer: timer@1cc10000 {
+			compatible = "mediatek,mt6897-timer",
+				     "mediatek,mt6765-timer";
+			reg = <0 0x1cc10000 0 0x1000>;
+			interrupts = <GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&clk13m>;
+		};
+
 		spmi-arbiter@1cc00000 {
 			compatible = "mediatek,mt6897-spmi", "mediatek,mt8196-spmi";
 			ranges = <0 0 0x1cc00000 0x7000>;
@@ -569,6 +738,483 @@
 					      "spmimst_clk_mux";
 				#address-cells = <2>;
 				#size-cells = <0>;
+			};
+		};
+	};
+
+	thermal_zones: thermal-zones {
+		cpu-big7-0-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <100>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_BIG_CPU7_0>;
+
+			trips {
+				cpu_big7_0_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_big7_0_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_big7_0_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_big7_0_alert0>;
+					cooling-device = <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-big7-1-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <100>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_BIG_CPU7_1>;
+
+			trips {
+				cpu_big7_1_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_big7_1_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_big7_1_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_big7_1_alert0>;
+					cooling-device = <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-medium4-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <100>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_MEDIUM_CPU4_0>;
+
+			trips {
+				cpu_medium4_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_medium4_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_medium4_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_medium4_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-medium5-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <100>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_MEDIUM_CPU5_0>;
+
+			trips {
+				cpu_medium5_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_medium5_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_medium5_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_medium5_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-medium6-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <100>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_MEDIUM_CPU6_0>;
+
+			trips {
+				cpu_medium6_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_medium6_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_medium6_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_medium6_alert0>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-little0-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <150>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_LITTLE_CPU0>;
+
+			trips {
+				cpu_little0_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_little0_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_little0_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_little0_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-little1-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <150>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_LITTLE_CPU1>;
+
+			trips {
+				cpu_little1_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_little1_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_little1_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_little1_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-little2-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <150>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_LITTLE_CPU2>;
+
+			trips {
+				cpu_little2_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_little2_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_little2_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_little2_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-little3-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <150>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_LITTLE_CPU3>;
+
+			trips {
+				cpu_little3_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_little3_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				cpu_little3_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_little3_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-dsu0-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <150>;
+			thermal-sensors = <&lvts_mcu MT6897_MCU_DSU0>;
+
+			trips {
+				cpu_dsu0_alert0: trip-alert0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_dsu0_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_dsu0_alert0>;
+					cooling-device = <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		soc-top0-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&lvts_ap MT6897_AP_TOP0>;
+
+			trips {
+				soc_top0_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				soc_top0_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				soc_top0_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_top0_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		soc-top1-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&lvts_ap MT6897_AP_TOP1>;
+
+			trips {
+				soc_top1_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				soc_top1_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				soc_top1_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_top1_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		soc-bot0-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&lvts_ap MT6897_AP_BOT0>;
+
+			trips {
+				soc_bot0_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				soc_bot0_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				soc_bot0_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_bot0_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		soc-bot1-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&lvts_ap MT6897_AP_BOT1>;
+
+			trips {
+				soc_bot1_alert0: trip-alert0 {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				soc_bot1_alert1: trip-alert1 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				soc_bot1_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_bot1_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
 			};
 		};
 	};

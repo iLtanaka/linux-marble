@@ -4,19 +4,23 @@
 $id: http://devicetree.org/schemas/misc/oneplus,aston-fingerprint.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: OnePlus Aston UFF optical fingerprint platform control
+title: OnePlus UFF fingerprint platform control
 
 maintainers:
   - Doctor Logix <doctor.logix@gmail.com>
 
 description: |
-  Power, reset and interrupt wiring for the Aston secure optical fingerprint
-  sensor. The secure world owns the sensor bus; no SPI controller or biometric
-  data is exposed by this platform device.
+  Power, reset and interrupt wiring for the secure under-display fingerprint
+  sensors of OnePlus phones: the optical one of the OnePlus 12R (aston) and
+  the ultrasonic one of the OnePlus 15 (infiniti). The secure world owns the
+  sensor bus; no SPI controller or biometric data is exposed by this platform
+  device.
 
 properties:
   compatible:
-    const: oneplus,aston-fingerprint
+    enum:
+      - oneplus,aston-fingerprint
+      - oneplus,infiniti-fingerprint
   reset-gpios:
     maxItems: 1
     description: Active-low sensor reset.
@@ -24,7 +28,7 @@ properties:
     maxItems: 1
     description: Active-high sensor interrupt, sampled on the rising edge.
   vdd-supply:
-    description: Sensor analog supply at 3.01 V.
+    description: Sensor analog supply, 3.01 V on aston, 3.2 V on infiniti.
 
 required:
   - compatible

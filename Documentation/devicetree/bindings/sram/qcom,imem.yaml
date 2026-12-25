@@ -41,6 +41,7 @@ properties:
           - qcom,sm6350-imem
           - qcom,sm6375-imem
           - qcom,sm7150-imem
+          - qcom,sm7250-imem
           - qcom,sm8150-imem
           - qcom,sm8250-imem
           - qcom,sm8350-imem
@@ -114,6 +115,7 @@ allOf:
               - qcom,apq8064-imem
               - qcom,msm8226-imem
               - qcom,msm8974-imem
+              - qcom,sm7250-imem
     then:
       properties:
         reboot-mode:

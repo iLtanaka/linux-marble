@@ -455,10 +455,14 @@ static int qcom_cpufreq_hw_lmh_init(struct cpufreq_policy *policy, int index)
 	 * if there is an error, allow cpufreq to be enabled as usual.
 	 */
 	data->throttle_irq = platform_get_irq_optional(pdev, index);
-	if (data->throttle_irq == -ENXIO)
+	if (data->throttle_irq < 0) {
+		/* LMH is optional: an unavailable irqchip must not disable cpufreq. */
+		if (data->throttle_irq != -ENXIO)
+			dev_warn(&pdev->dev, "LMH interrupt unavailable (%d), continuing without it\n",
+				 data->throttle_irq);
+		data->throttle_irq = -1;
 		return 0;
-	if (data->throttle_irq < 0)
-		return data->throttle_irq;
+	}
 
 	data->cancel_throttle = false;
 

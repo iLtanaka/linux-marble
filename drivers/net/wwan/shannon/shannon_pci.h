@@ -131,7 +131,9 @@ struct shannon_pci {
 	struct net_device *pp_napi_dev;
 	struct napi_struct pp_napi;
 	bool pp_napi_on;
-	u32 pp_dl_done;		/* the next downlink descriptor to read */
+	const struct shannon_layout *layout;
+	u32 pp_next_queue;
+	u32 pp_dl_done[4];		/* the next downlink descriptor to read */
 	struct dentry *pp_debugfs;	/* the WWAN device's directory */
 	/* for debugfs: the downlink's in NAPI, the uplink's under pp_ul_lock */
 	unsigned long pp_dl_nolink;	/* packets for a channel with no running link */
@@ -176,6 +178,9 @@ int shannon_ipc_start(struct shannon_pci *sp);
 void shannon_ipc_stop(struct shannon_pci *sp);
 void shannon_ipc_rx(struct shannon_pci *sp, u32 msg);
 
+bool shannon_net_raw_channel(struct shannon_pci *sp, u8 ch);
+void shannon_net_raw_rx(struct shannon_pci *sp, u8 ch, struct sk_buff *skb);
+void shannon_net_s5300(struct shannon_pci *sp);
 int shannon_net_map(struct shannon_pci *sp);
 void shannon_net_init_start(struct shannon_pci *sp);
 void shannon_net_phone_start(struct shannon_pci *sp);

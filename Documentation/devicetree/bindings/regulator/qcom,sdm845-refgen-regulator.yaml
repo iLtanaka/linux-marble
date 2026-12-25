@@ -30,6 +30,7 @@ properties:
               - qcom,sa8775p-refgen-regulator
               - qcom,sc7280-refgen-regulator
               - qcom,sc8280xp-refgen-regulator
+              - qcom,sm6225-refgen-regulator
               - qcom,sm6350-refgen-regulator
               - qcom,sm6375-refgen-regulator
               - qcom,sm8350-refgen-regulator

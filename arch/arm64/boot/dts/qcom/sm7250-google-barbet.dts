@@ -12,12 +12,14 @@
 
 /dts-v1/;
 
+#include <dt-bindings/clock/qcom,camcc-sm7250.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6voice.h>
 
 #define PM7250B_SID 2
 #define PM7250B_SID1 3
@@ -57,6 +59,26 @@
 			stock-compatible = "google,barbet-sm7250";
 			stock-model = "Google Inc. MSM sm7250 v2 Barbet MP";
 			keep-initrd;
+
+			/*
+			 * The bootloader passes the phone's own addresses as
+			 * text in /chosen/cdt/cdb2, where the stock system
+			 * reads them (ro.vendor.bt.bdaddr_path).
+			 */
+			wifi-address {
+				stock-path = "/chosen/cdt/cdb2";
+				stock-property = "wlan_mac1";
+				target = <&wifi>;
+				target-property = "local-mac-address";
+			};
+
+			bluetooth-address {
+				stock-path = "/chosen/cdt/cdb2";
+				stock-property = "bt_addr";
+				target = <&bluetooth>;
+				target-property = "local-bd-address";
+				reverse-bytes;
+			};
 		};
 	};
 
@@ -69,11 +91,50 @@
 		reg = <0 0x80000000 0 0>;
 	};
 
+	fingerprint {
+		compatible = "fpc,fpc1020";
+		reset-gpios = <&tlmm 16 GPIO_ACTIVE_LOW>;
+		interrupt-gpios = <&tlmm 112 GPIO_ACTIVE_HIGH>;
+		firmware-name = "qcom/sm7250/google/barbet/fpctzappfingerprint.mbn";
+		pinctrl-0 = <&fpc_reset_default>, <&fpc_irq_default>;
+		pinctrl-names = "default";
+	};
+
+	/*
+	 * The 4620 mAh cell (Google B9, LWN). Its open-circuit voltage curve
+	 * at 25 C is the stock QG profile's pc-temp-v1 table
+	 * (batterydata-qcom-b9-LWN-4620). Its internal resistance, about
+	 * 150 mOhm, is measured from the voltage sag under load.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <4620000>;
+		voltage-max-design-microvolt = <4450000>;
+		factory-internal-resistance-micro-ohms = <150000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4420000 100 4400600 98 4380400 96 4360100 94
+					4338800 92 4315800 90 4291900 88 4267900 86
+					4243400 84 4219100 82 4195200 80 4171500 78
+					4148400 76 4125600 74 4103500 72 4082200 70
+					4061700 68 4042400 66 4023700 64 4005600 62
+					3988400 60 3968800 58 3941800 56 3915400 54
+					3899600 52 3888400 50 3877500 48 3866600 46
+					3856300 44 3847000 42 3838400 40 3830900 38
+					3824200 36 3818200 34 3813200 32 3808600 30
+					3803800 28 3799000 26 3792900 24 3784000 22
+					3773100 20 3761500 18 3748400 16 3732400 14
+					3717400 12 3708100 10 3705400 9 3703800 8
+					3702100 7 3698300 6 3676900 5 3634500 4
+					3577900 3 3500800 2 3382700 1 3000000 0>;
+	};
+
 	barbet_battery {
 		compatible = "google,barbet-battery";
 		io-channels = <&pm7250b_adc 0x84>;
-		voltage-min-microvolt = <3200000>;
-		voltage-max-microvolt = <4350000>;
+		monitored-battery = <&battery>;
+		power-supplies = <&pm7250b_charger>;
+		google,qgauge = <&pm7250b 0x4800>;
 	};
 
 	gpio-keys {
@@ -82,7 +143,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&key_vol_up_default>;
 
-		vol-up {
+		key-vol-up {
 			label = "Volume Up";
 			gpios = <&pm8150l_gpios 5 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_VOLUMEUP>;
@@ -91,12 +152,52 @@
 		};
 	};
 
+	/* The 3.5 mm jack and the headset microphone, on the RX/TX SoundWire buses */
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9380-codec";
+		pinctrl-0 = <&wcd_reset_n>;
+		pinctrl-names = "default";
+		reset-gpios = <&tlmm 57 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&vreg_s4a_1p8>;
+		vdd-rxtx-supply = <&vreg_s4a_1p8>;
+		vdd-io-supply = <&vreg_s4a_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		/* Stock: MIC BIAS2, the headset microphone's, at 2.7 V */
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,micbias4-microvolt = <1800000>;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000
+							  500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+
 	vph_pwr: regulator-vph-pwr {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
 		regulator-min-microvolt = <4200000>;
 		regulator-max-microvolt = <4200000>;
 		regulator-always-on;
+	};
+
+	/* The TPS boost that feeds VBUS as a USB host, as on stock */
+	otg_vbus: regulator-otg-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "otg_vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pm8150_gpios 7 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vph_pwr>;
+		pinctrl-0 = <&otg_vbus_en>;
+		pinctrl-names = "default";
 	};
 
 	reserved-memory {
@@ -143,14 +244,31 @@
 			qcom,client-id = <1>;
 			qcom,vmid = <15>;
 		};
+
+		/*
+		 * The QSEECOM heap (ION heap 27). TZ validates the address of
+		 * a trusted-application image against this region, so it is
+		 * handed to the SCM as its DMA pool.
+		 */
+		qseecom_mem: qseecom@9e000000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x9e000000 0 0x1400000>;
+			no-map;
+		};
 	};
 
 	smp2p-adsp {
-		sleepstate {
+		sleepstate-ap-to-adsp {
 			qcom,entry-name = "sleepstate";
 			#qcom,smem-state-cells = <1>;
 		};
 	};
+};
+
+/* The SCM's shared buffers, trusted-application images included, live in the QSEECOM heap. */
+&scm {
+	memory-region = <&qseecom_mem>;
+	memory-region-names = "qseecom";
 };
 
 /* Barbet's firmware carveouts differ from the OnePlus memory map. */
@@ -355,6 +473,14 @@
 	status = "okay";
 };
 
+&ipa {
+	/* The AP loads the GSI firmware; the split image is in the
+	 * vendor firmware directory, not the modem partition.
+	 */
+	firmware-name = "qcom/sm7250/google/barbet/ipa_fws.mdt";
+	status = "okay";
+};
+
 &ufs_mem_hc {
 	reset-gpios = <&tlmm 146 GPIO_ACTIVE_LOW>;
 
@@ -376,7 +502,7 @@
 };
 
 &usb_1_dwc3 {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 	maximum-speed = "high-speed";
 };
 
@@ -387,8 +513,22 @@
 	status = "okay";
 };
 
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&pm7250b_hs_in>;
+};
+
+/* The bootloader reads the reboot reason from IMEM. */
+&imem {
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x2b65c>;
+		mode-normal = <0x77665501>;
+		mode-bootloader = <0x77665500>;
+		mode-recovery = <0x77665502>;
+	};
+};
+
 &pon {
-	mode-normal = <0>;
 	mode-bootloader = <2>;
 	mode-recovery = <1>;
 };
@@ -415,8 +555,16 @@
 	};
 };
 
+&pm8150_gpios {
+	otg_vbus_en: otg-vbus-en-state {
+		pins = "gpio7";
+		function = "normal";
+		bias-disable;
+	};
+};
+
 &pm8150l_gpios {
-	key_vol_up_default: key-vol-up-default {
+	key_vol_up_default: key-vol-up-default-state {
 		pins = "gpio5";
 		function = "normal";
 		input-enable;
@@ -424,7 +572,7 @@
 		power-source = <0>;
 	};
 
-	amp_reset_left: amp-reset-left {
+	amp_reset_left: amp-reset-left-state {
 		pins = "gpio11";
 		function = "normal";
 		power-source = <1>;
@@ -433,7 +581,7 @@
 		output-high;
 	};
 
-	amp_reset_right: amp-reset-right {
+	amp_reset_right: amp-reset-right-state {
 		pins = "gpio10";
 		function = "normal";
 		power-source = <1>;
@@ -444,12 +592,19 @@
 };
 
 &pm7250b_gpios {
-	drv2624_rst: drv2624-rst {
+	pm7250b_adc_therm_default: adc-therm-default-state {
+		pins = "gpio8", "gpio12";
+		function = "normal";
+		bias-high-impedance;
+	};
+
+	drv2624_rst: drv2624-rst-state {
 		pins = "gpio1";
+		function = "normal";
 		output-low;
 	};
 
-	audio_ldo1: audio-ldo1 {
+	audio_ldo1: audio-ldo1-state {
 		pins = "gpio6";
 		function = "normal";
 		power-source = <1>;
@@ -462,14 +617,62 @@
 	status = "okay";
 };
 
+&pm7250b_typec {
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+
+		power-role = "dual";
+		data-role = "dual";
+		self-powered;
+
+		/* As on the Fairphone 4: no Power Delivery without a charger driver for it */
+		typec-power-opmode = "default";
+		pd-disable;
+
+		vbus-supply = <&otg_vbus>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				pm7250b_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
+		};
+	};
+};
+
 &adsp {
 	firmware-name = "qcom/sm7250/google/barbet/adsp/adsp.mdt";
+	status = "okay";
+};
+
+&cdsp {
+	firmware-name = "qcom/sm7250/google/barbet/cdsp/cdsp.mdt";
 	status = "okay";
 };
 
 &mpss {
 	firmware-name = "qcom/sm7250/google/barbet/modem/modem.mdt";
 	status = "okay";
+};
+
+/*
+ * No driver binds qcom,sm7250-videocc yet. While it stays unbound,
+ * rpmhpd never reaches sync_state and holds CX and MX at their highest
+ * level, awake and in suspend, so CX never collapses. Venus, its only
+ * consumer, is disabled in the SoC dtsi.
+ */
+&videocc {
+	status = "disabled";
 };
 
 &wifi {
@@ -529,11 +732,7 @@
 			spi-cpol;
 			spi-cpha;
 			interrupt-parent = <&tlmm>;
-			interrupts = <65 IRQ_TYPE_NONE>, <11 IRQ_TYPE_NONE>;
-			interrupt-names = "irq", "handshake-ack";
-			irq-gpio = <&tlmm 65 GPIO_ACTIVE_HIGH>;
-			handshake-gpio = <&tlmm 66 GPIO_ACTIVE_HIGH>;
-			handshake-ack-gpio = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+			interrupts = <65 IRQ_TYPE_NONE>;
 			pinctrl-names = "default";
 			pinctrl-0 = <&rt5514_irq>, <&rt5514_ack>;
 		};
@@ -593,8 +792,8 @@
 		compatible = "realtek,rt5514";
 		reg = <0x57>;
 		#sound-dai-cells = <1>;
-		reset-gpio = <&tlmm 91 GPIO_ACTIVE_HIGH>;
-		handshake-gpio = <&tlmm 66 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+		handshake-gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&audio_ldo1>, <&rt5514_reset>,
 			    <&pri_tdm_active>, <&pri_tdm_ws_active>,
@@ -635,9 +834,301 @@
 	};
 };
 
+&pm7250b_adc {
+	/*
+	 * The thermistor on the GPIO2 input needs its pin left floating:
+	 * the PMIC GPIOs default to a 10 uA pull-down, which pulls the
+	 * divider down and reads some 30 C hot. Stock floats gpio8 and
+	 * gpio12 for its ADC.
+	 */
+	pinctrl-0 = <&pm7250b_adc_therm_default>;
+	pinctrl-names = "default";
+
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "charger_therm";
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "usbc_therm";
+	};
+
+	channel@53 {
+		reg = <ADC5_GPIO2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "wifi_therm";
+	};
+};
+
+&pm7250b_adc_tm {
+	status = "okay";
+
+	charger-therm@0 {
+		reg = <0>;
+		io-channels = <&pm7250b_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	usbc-therm@1 {
+		reg = <1>;
+		io-channels = <&pm7250b_adc ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	wifi-therm@2 {
+		reg = <2>;
+		io-channels = <&pm7250b_adc ADC5_GPIO2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pm8150_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "rf_top_therm";
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "skin_therm";
+	};
+};
+
+&pm8150_adc_tm {
+	status = "okay";
+
+	rf-top-therm@0 {
+		reg = <0>;
+		io-channels = <&pm8150_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	skin-therm@1 {
+		reg = <1>;
+		io-channels = <&pm8150_adc ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pm8150l_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "rf_bottom_therm";
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "sdm_therm";
+	};
+};
+
+&pm8150l_adc_tm {
+	status = "okay";
+
+	rf-bottom-therm@0 {
+		reg = <0>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	sdm-therm@1 {
+		reg = <1>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&thermal_zones {
+	charger-thermal {
+		polling-delay-passive = <0>;
+		thermal-sensors = <&pm7250b_adc_tm 0>;
+
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	usbc-thermal {
+		polling-delay-passive = <0>;
+		thermal-sensors = <&pm7250b_adc_tm 1>;
+
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	wifi-thermal {
+		polling-delay-passive = <0>;
+		thermal-sensors = <&pm7250b_adc_tm 2>;
+
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	rf-top-thermal {
+		polling-delay-passive = <0>;
+		thermal-sensors = <&pm8150_adc_tm 0>;
+
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	/*
+	 * The back of the phone. Stock Android throttled from 41 C here
+	 * through its thermal HAL and shut down at 59 C; the kernel keeps
+	 * the device from getting too hot to hold without one: the big
+	 * cores and the GPU from 45 C, every core from 49 C.
+	 */
+	skin-thermal {
+		polling-delay-passive = <2000>;
+		thermal-sensors = <&pm8150_adc_tm 1>;
+
+		trips {
+			skin_hot: skin-hot {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			skin_hotter: skin-hotter {
+				temperature = <49000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			skin-critical {
+				temperature = <59000>;
+				hysteresis = <1000>;
+				type = "critical";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&skin_hot>;
+				cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+
+			map1 {
+				trip = <&skin_hotter>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	rf-bottom-thermal {
+		polling-delay-passive = <0>;
+		thermal-sensors = <&pm8150l_adc_tm 0>;
+
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	sdm-thermal {
+		polling-delay-passive = <0>;
+		thermal-sensors = <&pm8150l_adc_tm 1>;
+
+		trips {
+			active-config0 {
+				temperature = <125000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+};
+
 &tlmm {
 	/* Secure-world peripherals: do not read their pin configuration. */
 	gpio-reserved-ranges = <0 4>, <59 4>;
+
+	cam_front_reset_default: cam-front-reset-default-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_front_reset_sleep: cam-front-reset-sleep-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		output-low;
+	};
+
+	fpc_reset_default: fpc-reset-default-state {
+		pins = "gpio16";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	fpc_irq_default: fpc-irq-default-state {
+		pins = "gpio112";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
 
 	bt_uart_cts_rx: bt-uart-cts-rx-state {
 		cts-pins {
@@ -669,28 +1160,58 @@
 		};
 	};
 
-	touch_spi_default: qupv3-se0-spi-default {
+	/*
+	 * While the UART is off its RX pin wakes the host. Muxed as a GPIO,
+	 * which also clears the edges the PDC latched while the port ran, so
+	 * a suspend is not ended at once by a byte received long before.
+	 * The pulls follow the WCN3990's own: RTS low tells it the host can
+	 * be woken by RX at any time.
+	 */
+	bt_uart_sleep: bt-uart-sleep-state {
+		cts-pins {
+			pins = "gpio38";
+			function = "gpio";
+			bias-pull-down;
+		};
+		rts-pins {
+			pins = "gpio39";
+			function = "gpio";
+			bias-pull-down;
+		};
+		tx-pins {
+			pins = "gpio40";
+			function = "gpio";
+			bias-pull-up;
+		};
+		rx-pins {
+			pins = "gpio41";
+			function = "gpio";
+			bias-pull-up;
+		};
+	};
+
+	touch_spi_default: qupv3-se0-spi-default-state {
 		pins = "gpio42", "gpio43", "gpio44", "gpio45";
 		function = "qup00";
 		drive-strength = <6>;
 		bias-disable;
 	};
 
-	touch_spi_sleep: qupv3-se0-spi-sleep {
+	touch_spi_sleep: qupv3-se0-spi-sleep-state {
 		pins = "gpio42", "gpio43", "gpio44", "gpio45";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
 	};
 
-	ts_irq_default: ts-irq-default {
+	ts_irq_default: ts-irq-default-state {
 		pins = "gpio9";
 		function = "gpio";
 		bias-pull-up;
-		input-enable;
+		output-disable;
 	};
 
-	ts_reset_default: ts-reset-default {
+	ts_reset_default: ts-reset-default-state {
 		pins = "gpio8";
 		function = "gpio";
 		drive-strength = <2>;
@@ -698,68 +1219,75 @@
 		output-low;
 	};
 
-	rt5514_reset: rt5514-reset {
+	rt5514_reset: rt5514-reset-state {
 		pins = "gpio91";
 		function = "gpio";
 		drive-strength = <2>;
 		output-high;
 	};
 
-	rt5514_spi_active: rt5514-spi-active {
+	rt5514_spi_active: rt5514-spi-active-state {
 		pins = "gpio29", "gpio30", "gpio31", "gpio32";
 		function = "qup04";
 		drive-strength = <6>;
 		bias-disable;
 	};
 
-	rt5514_spi_select: rt5514-spi-select {
+	rt5514_spi_select: rt5514-spi-select-state {
 		pins = "gpio66";
 		function = "gpio";
 		drive-strength = <2>;
 		output-high;
 	};
 
-	rt5514_irq: rt5514-irq {
+	rt5514_irq: rt5514-irq-state {
 		pins = "gpio65";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
-		input-enable;
+		output-disable;
 	};
 
-	rt5514_ack: rt5514-ack {
+	rt5514_ack: rt5514-ack-state {
 		pins = "gpio11";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
-		input-enable;
+		output-disable;
 	};
 
-	pri_tdm_active: pri-tdm-active {
+	pri_tdm_active: pri-tdm-active-state {
 		pins = "gpio49";
 		function = "pri_mi2s";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	pri_tdm_ws_active: pri-tdm-ws-active {
+	pri_tdm_ws_active: pri-tdm-ws-active-state {
 		pins = "gpio50";
 		function = "pri_mi2s_ws";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	pri_tdm_din_active: pri-tdm-din-active {
+	pri_tdm_din_active: pri-tdm-din-active-state {
 		pins = "gpio51";
 		function = "pri_mi2s";
 		drive-strength = <8>;
 		bias-disable;
 	};
 
-	pri_tdm_dout_active: pri-tdm-dout-active {
+	pri_tdm_dout_active: pri-tdm-dout-active-state {
 		pins = "gpio52";
 		function = "pri_mi2s";
 		drive-strength = <8>;
+		bias-disable;
+	};
+
+	wcd_reset_n: wcd-reset-n-state {
+		pins = "gpio57";
+		function = "gpio";
+		drive-strength = <16>;
 		bias-disable;
 	};
 };
@@ -772,9 +1300,9 @@
 &uart5 {
 	status = "okay";
 	pinctrl-0 = <&bt_uart_cts_rx>, <&bt_uart_rts_tx>;
-	pinctrl-1 = <&bt_uart_cts_rx>, <&bt_uart_rts_tx>;
+	pinctrl-1 = <&bt_uart_sleep>;
 
-	bluetooth {
+	bluetooth: bluetooth {
 		/*
 		 * The BT ROM answers the version request with a Command
 		 * Complete packet, the WCN3991 form, not the WCN3990 vendor
@@ -788,10 +1316,11 @@
 		swctrl-gpios = <&tlmm 73 GPIO_ACTIVE_HIGH>;
 		max-speed = <3200000>;
 		/*
-		 * This ROM stops answering standard HCI commands once the
-		 * setup leaves the QCA in-band-sleep handshake enabled.
+		 * In-band sleep works, but the controller does not wake
+		 * from deep sleep: after about two seconds idle it no
+		 * longer acknowledges the host's wake byte.
 		 */
-		qcom,no-inband-sleep;
+		qcom,no-deep-sleep;
 	};
 };
 
@@ -802,7 +1331,7 @@
 		qcom,tdm-sync-src = <1>;
 		qcom,tdm-data-out = <0>;
 		qcom,tdm-invert-sync = <0>;
-		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-delay = <2>;
 		qcom,tdm-data-align = <0>;
 	};
 
@@ -847,6 +1376,10 @@
 		 <&q6afecc LPASS_CLK_ID_QUIN_TDM_IBIT 1>;
 	clock-names = "lpass_audio_hw_vote", "lpass_dcodec_hw_vote",
 		      "lpass_pri_tdm_ibit", "lpass_quin_tdm_ibit";
+	audio-routing = "IN1_HPHL", "HPHL_OUT",
+			"IN2_HPHR", "HPHR_OUT",
+			"AMIC2", "MIC BIAS2",
+			"TX SWR_ADC1", "ADC2_OUTPUT";
 
 	mm1-dai-link {
 		link-name = "MultiMedia1";
@@ -859,6 +1392,15 @@
 		link-name = "MultiMedia2";
 		cpu {
 			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	/* Voice calls: the modem's audio through the DSP, held open by callaudio */
+	voice-dai-link {
+		link-name = "VoiceMMode1";
+
+		cpu {
+			sound-dai = <&q6voicedai VOICEMMODE1>;
 		};
 	};
 
@@ -885,6 +1427,32 @@
 		};
 		codec {
 			sound-dai = <&rt5514 0>;
+		};
+	};
+
+	wcd-playback-dai-link {
+		link-name = "WCD Playback";
+		cpu {
+			sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+		codec {
+			sound-dai = <&wcd938x 0>, <&swr1 0>, <&rxmacro 0>;
+		};
+	};
+
+	wcd-capture-dai-link {
+		link-name = "WCD Capture";
+		cpu {
+			sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+		codec {
+			sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
 		};
 	};
 };
@@ -919,28 +1487,64 @@
 			 <&q6afecc LPASS_HW_DCODEC_VOTE 1>;
 		clock-names = "core", "audio";
 
-		lpi_i2s_sck: lpi-i2s2-sck-active {
+		rx_swr_active: rx-swr-active-state {
+			clk-pins {
+				pins = "gpio3";
+				function = "swr_rx_clk";
+				drive-strength = <2>;
+				slew-rate = <1>;
+				bias-disable;
+			};
+
+			data-pins {
+				pins = "gpio4", "gpio5";
+				function = "swr_rx_data";
+				drive-strength = <2>;
+				slew-rate = <1>;
+				bias-bus-hold;
+			};
+		};
+
+		tx_swr_active: tx-swr-active-state {
+			clk-pins {
+				pins = "gpio0";
+				function = "swr_tx_clk";
+				drive-strength = <2>;
+				slew-rate = <1>;
+				bias-disable;
+			};
+
+			data-pins {
+				pins = "gpio1", "gpio2";
+				function = "swr_tx_data";
+				drive-strength = <2>;
+				slew-rate = <1>;
+				bias-bus-hold;
+			};
+		};
+
+		lpi_i2s_sck: lpi-i2s1-sck-active-state {
 			pins = "gpio6";
 			function = "i2s1_clk";
 			drive-strength = <8>;
 			bias-disable;
 			output-high;
 		};
-		lpi_i2s_ws: lpi-i2s1-ws-active {
+		lpi_i2s_ws: lpi-i2s1-ws-active-state {
 			pins = "gpio7";
 			function = "i2s1_ws";
 			drive-strength = <8>;
 			bias-disable;
 			output-high;
 		};
-		lpi_i2s_sd0: lpi-i2s1-sd0-active {
+		lpi_i2s_sd0: lpi-i2s1-sd0-active-state {
 			pins = "gpio8";
 			function = "i2s1_data";
 			drive-strength = <8>;
 			bias-disable;
 			output-high;
 		};
-		lpi_i2s_sd1: lpi-i2s1-sd1-active {
+		lpi_i2s_sd1: lpi-i2s1-sd1-active-state {
 			pins = "gpio9";
 			function = "i2s1_data";
 			drive-strength = <8>;
@@ -949,15 +1553,366 @@
 		};
 	};
 
-	syscon@146ab000 {
-		compatible = "syscon", "simple-mfd";
-		reg = <0 0x146ab000 0 0x1000>;
-		reboot-mode {
-			compatible = "syscon-reboot-mode";
-			offset = <0x65c>;
-			mode-normal = <0x77665501>;
-			mode-bootloader = <0x77665500>;
-			mode-recovery = <0x77665502>;
+	/* The LPASS codec macros of the headphone path, as on SM8250 (stock bolero) */
+	vamacro: codec@3370000 {
+		compatible = "qcom,sm8250-lpass-va-macro";
+		reg = <0 0x03370000 0 0x1000>;
+		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "mclk", "macro", "dcodec";
+		#clock-cells = <0>;
+		clock-output-names = "fsgen";
+		/* Stock's qcom,va-dmic-sample-rate: the 9.6 MHz MCLK divided by 16 */
+		qcom,dmic-sample-rate = <600000>;
+		#sound-dai-cells = <1>;
+	};
+
+	rxmacro: codec@3200000 {
+		compatible = "qcom,sm8250-lpass-rx-macro";
+		reg = <0 0x03200000 0 0x1000>;
+		pinctrl-0 = <&rx_swr_active>;
+		pinctrl-names = "default";
+		clocks = <&q6afecc LPASS_CLK_ID_RX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_CLK_ID_RX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&vamacro>;
+		clock-names = "mclk", "npl", "macro", "dcodec", "fsgen";
+		#clock-cells = <0>;
+		clock-output-names = "mclk";
+		#sound-dai-cells = <1>;
+	};
+
+	swr1: soundwire@3210000 {
+		compatible = "qcom,soundwire-v1.5.1";
+		reg = <0 0x03210000 0 0x2000>;
+		/* Stock: SPI 155 (SM8250 has 298) */
+		interrupts = <GIC_SPI 155 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&rxmacro>;
+		clock-names = "iface";
+		label = "RX";
+
+		qcom,din-ports = <0>;
+		qcom,dout-ports = <5>;
+		qcom,ports-sinterval-low =	/bits/ 8 <0x03 0x1f 0x1f 0x07 0x00>;
+		qcom,ports-offset1 =		/bits/ 8 <0x00 0x00 0x0b 0x01 0x00>;
+		qcom,ports-offset2 =		/bits/ 8 <0x00 0x00 0x0b 0x00 0x00>;
+		qcom,ports-hstart =		/bits/ 8 <0xff 0x03 0xff 0xff 0xff>;
+		qcom,ports-hstop =		/bits/ 8 <0xff 0x06 0xff 0xff 0xff>;
+		qcom,ports-word-length =	/bits/ 8 <0x01 0x07 0x04 0xff 0xff>;
+		qcom,ports-block-pack-mode =	/bits/ 8 <0xff 0x00 0x01 0xff 0xff>;
+		qcom,ports-lane-control =	/bits/ 8 <0x01 0x00 0x00 0x00 0x00>;
+		qcom,ports-block-group-count =	/bits/ 8 <0xff 0xff 0xff 0xff 0x00>;
+
+		#sound-dai-cells = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		wcd_rx: codec@0,4 {
+			compatible = "sdw20217010d00";
+			reg = <0 4>;
+			qcom,rx-port-mapping = <1 2 3 4 5>;
 		};
 	};
+
+	txmacro: codec@3220000 {
+		compatible = "qcom,sm8250-lpass-tx-macro";
+		reg = <0 0x03220000 0 0x1000>;
+		pinctrl-0 = <&tx_swr_active>;
+		pinctrl-names = "default";
+		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&vamacro>;
+		clock-names = "mclk", "npl", "macro", "dcodec", "fsgen";
+		#clock-cells = <0>;
+		clock-output-names = "mclk";
+		#sound-dai-cells = <1>;
+	};
+
+	swr2: soundwire@3230000 {
+		compatible = "qcom,soundwire-v1.5.1";
+		reg = <0 0x03230000 0 0x2000>;
+		/*
+		 * Stock: SPI 166, and PDC 109 to wake the bus from clock stop,
+		 * so a plug-in is seen while it sleeps (SM8250 has 297).
+		 */
+		interrupts-extended = <&intc GIC_SPI 166 IRQ_TYPE_LEVEL_HIGH>,
+				      <&pdc 109 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "core", "wakeup";
+		clocks = <&txmacro>;
+		clock-names = "iface";
+		label = "TX";
+
+		qcom,din-ports = <5>;
+		qcom,dout-ports = <0>;
+		qcom,ports-sinterval-low =	/bits/ 8 <0xff 0x01 0x01 0x03 0x03>;
+		qcom,ports-offset1 =		/bits/ 8 <0xff 0x01 0x00 0x02 0x00>;
+		qcom,ports-offset2 =		/bits/ 8 <0xff 0x00 0x00 0x00 0x00>;
+		qcom,ports-block-pack-mode =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-hstart =		/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-hstop =		/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-word-length =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-block-group-count =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+		qcom,ports-lane-control =	/bits/ 8 <0xff 0x00 0x01 0x00 0x01>;
+
+		#sound-dai-cells = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		wcd_tx: codec@0,3 {
+			compatible = "sdw20217010d00";
+			reg = <0 3>;
+			qcom,tx-port-mapping = <2 3 4 5>;
+		};
+	};
+
+};
+
+
+&camss {
+	refgen-supply = <&refgen>;
+	/* The 0.88V CSIPHY rail. */
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			csiphy0_ep: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx363_ep>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			csiphy1_ep: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx481_ep>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			csiphy2_ep: endpoint {
+				clock-lanes = <0>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&imx355_ep>;
+				/*
+				 * This unit's front module does not respond on
+				 * CCI1. Keep the port inactive so CAMSS can
+				 * complete the media graph for the other
+				 * cameras; enable it once the module is fixed.
+				 */
+				status = "disabled";
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	camera@10 {
+		compatible = "sony,imx363";
+		reg = <0x10>;
+
+		orientation = <1>;	/* back */
+		rotation = <90>;
+
+		/* CAM_RESET0 on TLMM 23, active high. */
+		reset-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		clock-frequency = <24000000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk0_default>;
+		pinctrl-1 = <&cam_mclk0_sleep>;
+
+		vana-supply = <&slg51000_ldo3>;
+		vdig-supply = <&slg51000_ldo6>;
+		vif-supply = <&slg51000_ldo7>;
+
+		port {
+			imx363_ep: endpoint {
+				clock-lanes = <0>;
+				link-frequencies = /bits/ 64 <636000000>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	camera@1a {
+		compatible = "sony,imx481";
+		reg = <0x1a>;
+
+		orientation = <1>;	/* back */
+		rotation = <90>;
+
+		/* CAM_RESET1 on TLMM 25, active low. */
+		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
+
+		clock-frequency = <24000000>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk1_default>;
+		pinctrl-1 = <&cam_mclk1_sleep>;
+
+		vana-supply = <&slg51000_ldo1>;
+		vdig-supply = <&slg51000_ldo6>;
+		vio-supply = <&slg51000_ldo7>;
+
+		port {
+			imx481_ep: endpoint {
+				clock-lanes = <0>;
+				link-frequencies = /bits/ 64 <654000000>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	camera@1a {
+		compatible = "sony,imx355";
+		reg = <0x1a>;
+
+		orientation = <0>;	/* front */
+		rotation = <270>;
+
+		/* CAM_RESET2 on TLMM 21, active low. */
+		reset-gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
+
+		clock-frequency = <24000000>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk2_default>, <&cam_front_reset_default>;
+		pinctrl-1 = <&cam_mclk2_sleep>, <&cam_front_reset_sleep>;
+
+		avdd-supply = <&slg51000_ldo2>;
+		dvdd-supply = <&slg51000_ldo5>;
+		dovdd-supply = <&slg51000_ldo7>;
+
+		port {
+			imx355_ep: endpoint {
+				clock-lanes = <0>;
+				link-frequencies = /bits/ 64 <360000000>;
+				data-lanes = <1 2 3 4>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+/* Camera PMIC enables on PM7250B GPIO 2 and 3. */
+&pm7250b_gpios {
+	cam_pmic_en1: cam-pmic-en1-hog {
+		gpio-hog;
+		gpios = <2 GPIO_ACTIVE_HIGH>;
+		output-high;
+	};
+
+	cam_pmic_en2: cam-pmic-en2-hog {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-high;
+	};
+};
+
+&i2c9 {
+	slg51000: pmic@75 {
+		compatible = "dlg,slg51000";
+		reg = <0x75>;
+		dlg,cs-gpios = <&pm8150l_gpios 4 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+			/*
+			 * The rear camera module's second analogue rail (the
+			 * stock kernel's cam_vdig for the main sensor and
+			 * cam_vana for the ultra-wide). The main camera does
+			 * not come up without it, and apart from the
+			 * ultra-wide's analogue rail no mainline device
+			 * consumes it yet.
+			 */
+			slg51000_ldo1: ldo1 {
+				regulator-name = "ldo1";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+				regulator-always-on;
+			};
+
+			/*
+			 * The rear camera module's custom rail (the stock
+			 * kernel's cam_v_custom1, feeding the module EEPROM
+			 * path). No mainline device consumes it yet, but the
+			 * module's I2C and CSI lines depend on it.
+			 */
+			slg51000_ldo4: ldo4 {
+				regulator-name = "ldo4";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			slg51000_ldo3: ldo3 {
+				regulator-name = "ldo3";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			slg51000_ldo2: ldo2 {
+				regulator-name = "ldo2";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			slg51000_ldo5: ldo5 {
+				regulator-name = "ldo5";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			slg51000_ldo6: ldo6 {
+				regulator-name = "ldo6";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			slg51000_ldo7: ldo7 {
+				regulator-name = "ldo7";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+		};
+	};
+};
+
+&cpas_cdm {
+	status = "okay";
 };

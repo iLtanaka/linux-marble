@@ -126,6 +126,16 @@ config INPUT_ATMEL_CAPTOUCH
 	  To compile this driver as a module, choose M here: the
 	  module will be called atmel_captouch.
 
+config INPUT_ONEPLUS_ALERT_SLIDER
+	tristate "OnePlus alert slider (dual IST8801 Hall sensors)"
+	depends on I2C
+	help
+	  Say Y here to enable support for the three-position alert slider
+	  found on OnePlus phones, sensed by a pair of IST8801 Hall sensors.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called oneplus-alert-slider.
+
 config INPUT_AW86927
 	tristate "Awinic AW86927 Haptic Driver Support"
 	depends on I2C && INPUT
@@ -136,6 +146,19 @@ config INPUT_AW86927
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called aw86927.
+
+config INPUT_AW8697
+	tristate "Awinic AW8697 Haptic Driver Support"
+	depends on I2C && INPUT
+	select INPUT_FF_MEMLESS
+	select REGMAP_I2C
+	help
+	  Say Y here if you have an Awinic AW8697 linear resonant actuator
+	  (LRA) haptic driver IC connected over I2C. It exposes force-feedback
+	  rumble playback using the chip's hardware continuous mode.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called aw8697.
 
 config INPUT_AW9620X_KEY
 	tristate "Awinic AW9620x capacitive sensor as a key"
@@ -181,6 +204,21 @@ config INPUT_CS40L25
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called cs40l25.
+
+config INPUT_CS40L26_VIBRA
+	tristate "Cirrus Logic CS40L26 haptic driver"
+	depends on I2C
+	select REGMAP_I2C
+	select FW_CS_DSP
+	select INPUT_FF_MEMLESS
+	help
+	  Say Y here to enable force-feedback (rumble) support for the
+	  Cirrus Logic CS40L26 boosted haptic driver, as used in Google
+	  Pixel phones. The driver loads the part's RAM firmware
+	  (cs40l26.wmfw) and plays vibration through its buzz generator.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called cs40l26-vibra.
 
 config INPUT_CS40L50_VIBRA
 	tristate "CS40L50 Haptic Driver support"
@@ -265,7 +303,7 @@ config INPUT_QCOM_SPMI_HAPTICS
 	depends on MFD_SPMI_PMIC
 	help
 	  Say Y to enable support for the haptics module of the Qualcomm
-	  PM8550B and PMIH0108 SPMI PMICs. Supports DIRECT_PLAY, FIFO
+	  PM8350B, PM8550B and PMIH0108 SPMI PMICs. Supports DIRECT_PLAY, FIFO
 	  streaming play modes via the Linux input force-feedback framework.
 
 	  To compile this driver as a module, choose M here: the module will

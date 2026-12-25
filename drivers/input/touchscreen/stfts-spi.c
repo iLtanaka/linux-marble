@@ -26,6 +26,7 @@
  * st,force-pi-cfg-ver-map, reset again, then enable active scan with 0xFF.
  */
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/input.h>
 #include <linux/input/mt.h>
@@ -36,9 +37,12 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pm.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
 #include <linux/sysfs.h>
+#include <linux/workqueue.h>
+#include <drm/drm_panel.h>
 
 #define STFTS_CMD_HW_REG_R	0xFB
 #define STFTS_ADDR_DCHIP_ID	0x20000000u
@@ -47,9 +51,15 @@
 #define STFTS_ADDR_SYSTEM_RESET	0x20000024u
 #define STFTS_SYSTEM_RESET_VAL	0x81
 #define STFTS_CMD_FIFO_READ	0x87
+#define STFTS_CMD_SCAN_MODE	0xA0
+#define STFTS_CMD_FEATURE	0xA2
 #define STFTS_CMD_FRAMEBUFFER_R	0xA7
 #define STFTS_CMD_SYSTEM	0xA4
 #define STFTS_CMD_SAVE_GOLDEN_MS_RAW	0xC0
+#define STFTS_SCAN_ACTIVE	0x00
+#define STFTS_SCAN_LOW_POWER	0x01
+#define STFTS_FEAT_GESTURE	0x03
+#define STFTS_GEST_DOUBLE_TAP	0x05
 #define STFTS_EVENT_SIZE	8
 #define STFTS_MAX_EVENTS	16
 #define STFTS_CS_DELAY_US	10
@@ -87,8 +97,11 @@
 #define STFTS_EVT_STATUS_ECHO	0x01
 #define STFTS_EVT_STATUS_FORCE	0x05
 #define STFTS_EVT_STATUS_WATER	0x06
+#define STFTS_EVT_USER_REPORT	0x53
+#define STFTS_EVT_USER_GESTURE	0x02
 
 #define STFTS_ID0		0x36
+#define STFTS_ID_SALIXP		0x3640
 #define STFTS_MAX_FINGERS	10
 
 #define STFTS_INIT_NONE		0
@@ -98,14 +111,20 @@
 struct stfts_spi {
 	struct spi_device *spi;
 	struct input_dev *input;
+	struct input_dev *gesture_input;
+	struct drm_panel_follower panel_follower;
+	struct work_struct wake_work;
 	struct touchscreen_properties prop;
 	struct gpio_desc *reset;
 	struct gpio_desc *lpi2ap;
 	struct gpio_desc *ap2lpi;
 	struct regulator *vdd;
+	struct regulator *vio;
 	unsigned long active;
 	bool irq_requested;
 	bool irq_enabled;
+	bool irq_wake;
+	bool gesture;
 	bool suspended;
 	bool ready;
 	bool golden_saved;
@@ -113,6 +132,7 @@ struct stfts_spi {
 	struct mutex lifecycle_lock;
 	struct mutex lock;
 	u32 panel_index;
+	u16 chip_id;
 
 	u8 sysinfo[STFTS_SYS_INFO_SIZE];
 	bool sysinfo_valid;
@@ -537,11 +557,16 @@ static int stfts_save_golden_ms_raw(struct stfts_spi *st)
 	return ret;
 }
 
+static int stfts_read_chip_id(struct stfts_spi *st);
+
 static int stfts_scan_mode(struct stfts_spi *st, u8 mode, u8 settings)
 {
 	static const u8 preamble[7] = { 0xFA, 0x20, 0, 0, 0, 0, 0 };
-	u8 cmd[3] = { 0xA0, mode, settings };
+	u8 cmd[3] = { STFTS_CMD_SCAN_MODE, mode, settings };
 	int ret;
+
+	if (st->chip_id == STFTS_ID_SALIXP)
+		return stfts_write(st, cmd, sizeof(cmd));
 
 	ret = stfts_write(st, preamble, sizeof(preamble));
 	if (ret)
@@ -551,16 +576,71 @@ static int stfts_scan_mode(struct stfts_spi *st, u8 mode, u8 settings)
 	return stfts_write(st, cmd, sizeof(cmd));
 }
 
+static int stfts_enter_gesture(struct stfts_spi *st)
+{
+	static const u8 preamble[7] = { 0xFA, 0x20, 0, 0, 0, 0, 0 };
+	static const u8 dbltap_cmd[6] = {
+		STFTS_CMD_FEATURE, STFTS_FEAT_GESTURE,
+		BIT(STFTS_GEST_DOUBLE_TAP), 0x00, 0x00, 0x00,
+	};
+	static const u8 lp_cmd[2] = {
+		STFTS_CMD_SCAN_MODE, STFTS_SCAN_LOW_POWER,
+	};
+	int ret;
+
+	if (st->chip_id != STFTS_ID_SALIXP) {
+		ret = stfts_write(st, preamble, sizeof(preamble));
+		if (ret)
+			return ret;
+		usleep_range(5000, 6000);
+	}
+	ret = stfts_write(st, dbltap_cmd, sizeof(dbltap_cmd));
+	if (ret)
+		return ret;
+
+	if (st->chip_id != STFTS_ID_SALIXP) {
+		ret = stfts_write(st, preamble, sizeof(preamble));
+		if (ret)
+			return ret;
+		usleep_range(5000, 6000);
+	}
+
+	return stfts_write(st, lp_cmd, sizeof(lp_cmd));
+}
+
+static int stfts_sense_on(struct stfts_spi *st)
+{
+	int ret;
+
+	if (st->chip_id == STFTS_ID_SALIXP) {
+		dev_info(&st->spi->dev, "sense on (multi-touch)\n");
+		ret = stfts_scan_mode(st, 0x00, 0x00);
+		if (ret)
+			return ret;
+		msleep(50);
+		return stfts_scan_mode(st, 0x00, 0x01);
+	}
+
+	dev_info(&st->spi->dev, "sense on (all scan types)\n");
+	return stfts_scan_mode(st, 0x00, 0xff);
+}
+
 /* Vendor fts_init_sensing(): reset, initialize if needed, then sense on. */
 static int stfts_initialize(struct stfts_spi *st)
 {
 	int init_type = STFTS_INIT_NONE;
-	int ret;
+	int id, ret;
 
 	ret = stfts_system_reset(st);
 	if (ret) {
 		dev_err(&st->spi->dev, "initial reset failed: %d\n", ret);
 		return ret;
+	}
+
+	if (!st->chip_id) {
+		id = stfts_read_chip_id(st);
+		if (id >= 0 && (id >> 8) == STFTS_ID0)
+			st->chip_id = id;
 	}
 
 	ret = stfts_read_sysinfo(st);
@@ -593,8 +673,7 @@ static int stfts_initialize(struct stfts_spi *st)
 				 "cannot re-read sysinfo after init\n");
 	}
 
-	dev_info(&st->spi->dev, "sense on (all scan types)\n");
-	ret = stfts_scan_mode(st, 0x00, 0xff);
+	ret = stfts_sense_on(st);
 	if (ret)
 		dev_err(&st->spi->dev, "scan mode failed: %d\n", ret);
 
@@ -643,6 +722,32 @@ static irqreturn_t stfts_irq(int irq, void *data)
 		remaining = 0;
 	}
 
+	if (st->gesture) {
+		for (i = 0; i <= remaining; i++) {
+			u8 *e = events + i * STFTS_EVENT_SIZE;
+
+			memcpy(st->last_event, e, sizeof(st->last_event));
+			if (e[0] == STFTS_EVT_NOEVENT)
+				break;
+			if (e[0] == STFTS_EVT_READY) {
+				stfts_enter_gesture(st);
+				continue;
+			}
+			if (e[0] == STFTS_EVT_USER_REPORT &&
+			    e[1] == STFTS_EVT_USER_GESTURE &&
+			    e[2] == STFTS_GEST_DOUBLE_TAP) {
+				pm_wakeup_event(&st->spi->dev, 500);
+				input_report_key(st->gesture_input,
+						 KEY_WAKEUP, 1);
+				input_sync(st->gesture_input);
+				input_report_key(st->gesture_input,
+						 KEY_WAKEUP, 0);
+				input_sync(st->gesture_input);
+			}
+		}
+		goto out;
+	}
+
 	for (i = 0; i <= remaining; i++) {
 		u8 *e = events + i * STFTS_EVENT_SIZE;
 		u8 id = e[0];
@@ -660,8 +765,17 @@ static irqreturn_t stfts_irq(int irq, void *data)
 
 		if ((id & STFTS_EVT_MASK) == STFTS_EVT_ENTER ||
 		    (id & STFTS_EVT_MASK) == STFTS_EVT_MOTION) {
-			int x = ((e[3] & 0x0f) << 8) | e[2];
-			int y = (e[4] << 4) | ((e[3] & 0xf0) >> 4);
+			int x, y, pressure;
+
+			if (st->prop.max_x > 4095 || st->prop.max_y > 4095) {
+				x = (e[3] << 8) | e[2];
+				y = (e[5] << 8) | e[4];
+				pressure = ((e[0] & 0x0c) << 2) | ((e[6] & 0xf0) >> 4);
+			} else {
+				x = ((e[3] & 0x0f) << 8) | e[2];
+				y = (e[4] << 4) | ((e[3] & 0xf0) >> 4);
+				pressure = e[5];
+			}
 
 			if (x > st->prop.max_x || y > st->prop.max_y)
 				continue;
@@ -669,7 +783,7 @@ static irqreturn_t stfts_irq(int irq, void *data)
 			input_mt_slot(st->input, touch);
 			input_mt_report_slot_state(st->input, MT_TOOL_FINGER, true);
 			touchscreen_report_pos(st->input, &st->prop, x, y, true);
-			input_report_abs(st->input, ABS_MT_PRESSURE, e[5]);
+			input_report_abs(st->input, ABS_MT_PRESSURE, pressure);
 			__set_bit(touch, &st->active);
 		} else if ((id & STFTS_EVT_MASK) == STFTS_EVT_LEAVE) {
 			input_mt_slot(st->input, touch);
@@ -704,19 +818,105 @@ static void stfts_unquiesce(struct stfts_spi *st)
 	}
 }
 
+static void stfts_wake_work(struct work_struct *work)
+{
+	struct stfts_spi *st = container_of(work, struct stfts_spi, wake_work);
+	int ret;
+
+	mutex_lock(&st->lifecycle_lock);
+	if (!st->gesture && !st->suspended)
+		goto out;
+	stfts_quiesce(st);
+	mutex_lock(&st->lock);
+	stfts_release_all(st);
+	if (st->gesture) {
+		ret = stfts_system_reset(st);
+		if (!ret)
+			ret = stfts_sense_on(st);
+	} else {
+		ret = stfts_initialize(st);
+	}
+	st->ready = !ret;
+	if (!ret) {
+		st->gesture = false;
+		st->suspended = false;
+	}
+	mutex_unlock(&st->lock);
+	stfts_unquiesce(st);
+out:
+	mutex_unlock(&st->lifecycle_lock);
+}
+
+static int stfts_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct stfts_spi *st = container_of(follower, struct stfts_spi,
+					    panel_follower);
+	int ret;
+
+	flush_work(&st->wake_work);
+	mutex_lock(&st->lifecycle_lock);
+	if (st->gesture || st->suspended || !st->ready)
+		goto out;
+	stfts_quiesce(st);
+	mutex_lock(&st->lock);
+	stfts_release_all(st);
+	ret = stfts_enter_gesture(st);
+	if (!ret) {
+		st->gesture = true;
+	} else {
+		dev_warn(&st->spi->dev,
+			 "failed to enter gesture mode (%d), sleeping\n", ret);
+		stfts_scan_mode(st, STFTS_SCAN_ACTIVE, 0x00);
+		st->suspended = true;
+		gpiod_set_value_cansleep(st->reset, 1);
+	}
+	mutex_unlock(&st->lock);
+	if (st->gesture)
+		stfts_unquiesce(st);
+out:
+	mutex_unlock(&st->lifecycle_lock);
+	return 0;
+}
+
+static int stfts_panel_enabled(struct drm_panel_follower *follower)
+{
+	struct stfts_spi *st = container_of(follower, struct stfts_spi,
+					    panel_follower);
+
+	mutex_lock(&st->lifecycle_lock);
+	if (st->gesture || st->suspended)
+		schedule_work(&st->wake_work);
+	mutex_unlock(&st->lifecycle_lock);
+
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs stfts_panel_follower_funcs = {
+	.panel_disabling = stfts_panel_disabling,
+	.panel_enabled = stfts_panel_enabled,
+};
+
 static int stfts_suspend(struct device *dev)
 {
 	struct stfts_spi *st = dev_get_drvdata(dev);
 	int ret = 0;
 
+	if (st->gesture_input)
+		flush_work(&st->wake_work);
 	mutex_lock(&st->lifecycle_lock);
+	if (st->gesture && device_may_wakeup(dev)) {
+		if (!enable_irq_wake(st->spi->irq))
+			st->irq_wake = true;
+		goto out;
+	}
 	if (st->suspended)
 		goto out;
 	stfts_quiesce(st);
 	mutex_lock(&st->lock);
 	stfts_release_all(st);
-	ret = stfts_scan_mode(st, 0x00, 0x00);
+	ret = stfts_scan_mode(st, STFTS_SCAN_ACTIVE, 0x00);
 	if (!ret) {
+		st->gesture = false;
 		st->suspended = true;
 		gpiod_set_value_cansleep(st->reset, 1);
 	}
@@ -734,7 +934,11 @@ static int stfts_resume(struct device *dev)
 	int ret = 0;
 
 	mutex_lock(&st->lifecycle_lock);
-	if (!st->suspended)
+	if (st->irq_wake) {
+		disable_irq_wake(st->spi->irq);
+		st->irq_wake = false;
+	}
+	if (st->gesture || !st->suspended)
 		goto out;
 	mutex_lock(&st->lock);
 	ret = stfts_initialize(st);
@@ -805,7 +1009,7 @@ static ssize_t init_store(struct device *dev, struct device_attribute *attr,
 		return -EINVAL;
 
 	mutex_lock(&st->lifecycle_lock);
-	if (st->suspended) {
+	if (st->suspended || st->gesture) {
 		ret = -EBUSY;
 		goto out;
 	}
@@ -820,7 +1024,7 @@ static ssize_t init_store(struct device *dev, struct device_attribute *attr,
 		if (!ret) {
 			ret = stfts_system_reset(st);
 			if (!ret)
-				ret = stfts_scan_mode(st, 0x00, 0xff);
+				ret = stfts_sense_on(st);
 		}
 	}
 
@@ -857,6 +1061,8 @@ static void stfts_power_off(void *data)
 
 	gpiod_set_value_cansleep(st->reset, 1);
 	regulator_disable(st->vdd);
+	if (st->vio)
+		regulator_disable(st->vio);
 }
 
 static int stfts_spi_probe(struct spi_device *spi)
@@ -885,9 +1091,24 @@ static int stfts_spi_probe(struct spi_device *spi)
 	st->vdd = devm_regulator_get(&spi->dev, "vdd");
 	if (IS_ERR(st->vdd))
 		return dev_err_probe(&spi->dev, PTR_ERR(st->vdd), "analog supply\n");
+	st->vio = devm_regulator_get_optional(&spi->dev, "vio");
+	if (IS_ERR(st->vio)) {
+		if (PTR_ERR(st->vio) == -ENODEV)
+			st->vio = NULL;
+		else
+			return dev_err_probe(&spi->dev, PTR_ERR(st->vio), "io supply\n");
+	}
+	if (st->vio) {
+		ret = regulator_enable(st->vio);
+		if (ret)
+			return dev_err_probe(&spi->dev, ret, "enable io supply\n");
+	}
 	ret = regulator_enable(st->vdd);
-	if (ret)
+	if (ret) {
+		if (st->vio)
+			regulator_disable(st->vio);
 		return dev_err_probe(&spi->dev, ret, "enable analog supply\n");
+	}
 	ret = devm_add_action_or_reset(&spi->dev, stfts_power_off, st);
 	if (ret)
 		return ret;
@@ -945,6 +1166,26 @@ static int stfts_spi_probe(struct spi_device *spi)
 	if (ret)
 		return dev_err_probe(&spi->dev, ret, "input_register_device\n");
 
+	if (drm_is_panel_follower(&spi->dev)) {
+		st->gesture_input = devm_input_allocate_device(&spi->dev);
+		if (!st->gesture_input)
+			return -ENOMEM;
+		st->gesture_input->name = "stfts_spi Gesture";
+		st->gesture_input->phys = "stfts_spi/gesture";
+		st->gesture_input->id = st->input->id;
+		input_set_capability(st->gesture_input, EV_KEY, KEY_WAKEUP);
+
+		ret = input_register_device(st->gesture_input);
+		if (ret)
+			return dev_err_probe(&spi->dev, ret,
+					     "gesture input_register_device\n");
+
+		ret = devm_work_autocancel(&spi->dev, &st->wake_work,
+					   stfts_wake_work);
+		if (ret)
+			return ret;
+	}
+
 	st->ready = true;
 	ret = devm_request_threaded_irq(&spi->dev, spi->irq, NULL, stfts_irq,
 				   IRQF_ONESHOT | IRQF_NO_AUTOEN,
@@ -953,6 +1194,16 @@ static int stfts_spi_probe(struct spi_device *spi)
 		return dev_err_probe(&spi->dev, ret, "request_irq\n");
 	st->irq_requested = true;
 	stfts_unquiesce(st);
+
+	if (st->gesture_input) {
+		st->panel_follower.funcs = &stfts_panel_follower_funcs;
+		ret = devm_drm_panel_add_follower(&spi->dev,
+						  &st->panel_follower);
+		if (ret)
+			return dev_err_probe(&spi->dev, ret,
+					     "add panel follower\n");
+		device_init_wakeup(&spi->dev, true);
+	}
 
 	dev_info(&spi->dev, "touchscreen ready (irq %d)\n", spi->irq);
 	return 0;
@@ -966,6 +1217,7 @@ static void stfts_spi_remove(struct spi_device *spi)
 	stfts_quiesce(st);
 	mutex_lock(&st->lock);
 	st->ready = false;
+	st->gesture = false;
 	stfts_release_all(st);
 	mutex_unlock(&st->lock);
 	mutex_unlock(&st->lifecycle_lock);

@@ -27,6 +27,22 @@ unsigned int msm_dsi_get_link_bpp(struct msm_dsi *msm_dsi)
 	return msm_dsi_host_get_link_bpp(msm_dsi->host);
 }
 
+unsigned long msm_dsi_cmd_pixel_rate(struct msm_dsi *msm_dsi,
+				     const struct drm_display_mode *mode)
+{
+	bool is_bonded_dsi = msm_dsi_is_bonded_dsi(msm_dsi);
+	unsigned long rate;
+
+	if (!msm_dsi_is_cmd_mode(msm_dsi))
+		return 0;
+
+	rate = dsi_cmd_pixel_rate(msm_dsi->host, is_bonded_dsi, mode);
+	if (is_bonded_dsi)
+		rate *= 2;
+
+	return rate;
+}
+
 static int dsi_get_phy(struct msm_dsi *msm_dsi)
 {
 	struct platform_device *pdev = msm_dsi->pdev;
@@ -146,7 +162,7 @@ static int dsi_bind(struct device *dev, struct device *master, void *data)
 	 * framebuffer lets go of the link clocks.
 	 */
 	if (msm_mdss_boot_display(master))
-		msm_dsi_host_hold_boot_stream(msm_dsi->host);
+		msm_dsi_host_hold_boot_stream(msm_dsi->host, master);
 
 	priv->kms->dsi[msm_dsi->id] = msm_dsi;
 

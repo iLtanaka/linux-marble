@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/touchscreen/goodix,gt9896.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Goodix GT9896 (Yellowstone) I2C touchscreen controller
+
+maintainers:
+  - Doctor Logix <doctor.logix@gmail.com>
+
+allOf:
+  - $ref: touchscreen.yaml#
+
+properties:
+  compatible:
+    const: goodix,gt9896
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  avdd-supply:
+    description: Analog power supply regulator.
+
+  vddio-supply:
+    description: Digital I/O power supply regulator.
+
+  panel: true
+  touchscreen-inverted-x: true
+  touchscreen-inverted-y: true
+  touchscreen-size-x: true
+  touchscreen-size-y: true
+  touchscreen-swapped-x-y: true
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        touchscreen@5d {
+            compatible = "goodix,gt9896";
+            reg = <0x5d>;
+            interrupt-parent = <&pio>;
+            interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
+            reset-gpios = <&pio 15 GPIO_ACTIVE_LOW>;
+            avdd-supply = <&mt6360_vtp>;
+            vddio-supply = <&vdd_ts>;
+            touchscreen-size-x = <8640>;
+            touchscreen-size-y = <19200>;
+        };
+    };

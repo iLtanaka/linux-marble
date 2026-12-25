@@ -232,6 +232,16 @@ static irqreturn_t mtk_pmic_keys_irq_handler_thread(int irq, void *data)
 
 	pressed = !key_deb;
 
+	/*
+	 * On PMICs with separate press and release IRQs, a short press that
+	 * woke the system from suspend may already be released by the time
+	 * the threaded handler runs; emit the press edge so wake is not lost.
+	 */
+	if (info->irq_r > 0 && irq == info->irq && !pressed) {
+		input_report_key(info->keys->input_dev, info->keycode, 1);
+		input_sync(info->keys->input_dev);
+	}
+
 	input_report_key(info->keys->input_dev, info->keycode, pressed);
 	input_sync(info->keys->input_dev);
 

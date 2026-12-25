@@ -367,8 +367,8 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 		With TIMING_DB_MODE set, the video timing registers take new
 		values at the frame boundary after a write to TIMING_FLUSH.
 	-->
-	<reg32 offset="0x001e4" name="TIMING_FLUSH"/>
-	<reg32 offset="0x001e8" name="TIMING_DB_MODE"/>
+	<reg32 offset="0x001e0" name="TIMING_FLUSH"/>
+	<reg32 offset="0x001e4" name="TIMING_DB_MODE"/>
 	<reg32 offset="0x001f0" name="VERSION">
 		<bitfield name="MAJOR" low="24" high="31" type="uint"/>
 	</reg32>

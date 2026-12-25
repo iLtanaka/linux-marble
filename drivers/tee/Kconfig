@@ -22,5 +22,6 @@ source "drivers/tee/amdtee/Kconfig"
 source "drivers/tee/tstee/Kconfig"
 source "drivers/tee/qcomtee/Kconfig"
 source "drivers/tee/trustonic/Kconfig"
+source "drivers/tee/beanpod/Kconfig"
 
 endif

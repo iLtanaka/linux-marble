@@ -155,6 +155,7 @@ enum {
  * @buf_size:	size of current @buf
  * @open_ack:	completed once remote has acked the open-request
  * @open_req:	completed once open-request has been received
+ * @closing:	a close-request was sent for @lcid, its close-ack is pending
  * @intent_req_lock: Synchronises multiple intent requests
  * @intent_req_result: Result of intent request
  * @intent_received: flag indicating that an intent has been received
@@ -186,6 +187,7 @@ struct glink_channel {
 
 	struct completion open_ack;
 	struct completion open_req;
+	bool closing;
 
 	struct mutex intent_req_lock;
 	int intent_req_result;
@@ -497,6 +499,7 @@ static int qcom_glink_send_open_req(struct qcom_glink *glink,
 		return ret;
 
 	channel->lcid = ret;
+	channel->closing = false;
 
 	req->cmd = cpu_to_le16(GLINK_CMD_OPEN);
 	req->param1 = cpu_to_le16(channel->lcid);
@@ -525,6 +528,8 @@ static void qcom_glink_send_close_req(struct qcom_glink *glink,
 				      struct glink_channel *channel)
 {
 	struct glink_msg req;
+
+	channel->closing = true;
 
 	req.cmd = cpu_to_le16(GLINK_CMD_CLOSE);
 	req.param1 = cpu_to_le16(channel->lcid);
@@ -1267,6 +1272,12 @@ static struct glink_channel *qcom_glink_create_local(struct qcom_glink *glink,
 
 	qcom_glink_send_open_ack(glink, channel);
 
+	/*
+	 * The lcids and rcids entries hold their own references now: release
+	 * the qcom_glink_alloc_channel() one.
+	 */
+	kref_put(&channel->refcount, qcom_glink_channel_release);
+
 	return channel;
 
 err_timeout:
@@ -1417,6 +1428,19 @@ static void qcom_glink_destroy_ept(struct rpmsg_endpoint *ept)
 	spin_lock_irqsave(&channel->recv_lock, flags);
 	channel->ept.cb = NULL;
 	spin_unlock_irqrestore(&channel->recv_lock, flags);
+
+	/*
+	 * Nothing to close if the close-ack already came (it also removes
+	 * the rpmsg device, whose driver then destroys the endpoint again) or
+	 * a close-request is pending: a close-request for lcid 0 makes the
+	 * remote answer with a close-ack for an unknown channel.
+	 */
+	spin_lock_irqsave(&glink->idr_lock, flags);
+	if (!channel->lcid || channel->closing) {
+		spin_unlock_irqrestore(&glink->idr_lock, flags);
+		return;
+	}
+	spin_unlock_irqrestore(&glink->idr_lock, flags);
 
 	qcom_glink_send_close_req(glink, channel);
 }
@@ -1637,11 +1661,21 @@ static int qcom_glink_rx_open(struct qcom_glink *glink, unsigned int rcid,
 	int ret;
 	unsigned long flags;
 
+	/*
+	 * Join a local open that waits for the remote. Skip lcids entries
+	 * that only await a close-ack (an endpoint reopened before the
+	 * close-ack of its previous open came, or one being closed): reusing
+	 * those left the channel in both idrs with a single reference.
+	 */
 	spin_lock_irqsave(&glink->idr_lock, flags);
 	idr_for_each_entry(&glink->lcids, channel, lcid) {
-		if (!strcmp(channel->name, name))
+		if (!strcmp(channel->name, name) && lcid == channel->lcid &&
+		    !channel->closing && !channel->rcid)
 			break;
 	}
+	if (channel)
+		/* The rcids entry holds its own reference */
+		kref_get(&channel->refcount);
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
 
 	if (!channel) {
@@ -1700,9 +1734,8 @@ rcid_remove:
 	channel->rcid = 0;
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
 free_channel:
-	/* Release the reference, iff we took it */
-	if (create_device)
-		kref_put(&channel->refcount, qcom_glink_channel_release);
+	/* Release the rcids entry's reference */
+	kref_put(&channel->refcount, qcom_glink_channel_release);
 
 	return ret;
 }
@@ -1740,6 +1773,7 @@ static void qcom_glink_rx_close_ack(struct qcom_glink *glink, unsigned int lcid)
 {
 	struct glink_channel *channel;
 	unsigned long flags;
+	bool current_lcid;
 
 	/* To wakeup any blocking writers */
 	wake_up_all(&glink->tx_avail_notify);
@@ -1754,12 +1788,22 @@ static void qcom_glink_rx_close_ack(struct qcom_glink *glink, unsigned int lcid)
 		return;
 	}
 
-	idr_remove(&glink->lcids, channel->lcid);
-	channel->lcid = 0;
+	/*
+	 * Remove the acked lcid, not channel->lcid: when the endpoint was
+	 * reopened before this close-ack came, channel->lcid is the new open
+	 * and must stay.
+	 */
+	idr_remove(&glink->lcids, lcid);
+	current_lcid = channel->lcid == lcid;
+	if (current_lcid) {
+		channel->lcid = 0;
+		channel->closing = false;
+	}
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
 
 	/* Decouple the potential rpdev from the channel */
-	qcom_glink_remove_rpmsg_device(glink, channel);
+	if (current_lcid)
+		qcom_glink_remove_rpmsg_device(glink, channel);
 
 	kref_put(&channel->refcount, qcom_glink_channel_release);
 }

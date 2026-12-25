@@ -38,7 +38,7 @@
 };
 
 &spmi_bus {
-	pmic@PM7250B_SID {
+	pm7250b: pmic@PM7250B_SID {
 		compatible = "qcom,pm7250b", "qcom,spmi-pmic";
 		reg = <PM7250B_SID SPMI_USID>;
 		#address-cells = <1>;
@@ -53,6 +53,8 @@
 		pm7250b_charger: charger@1000 {
 			compatible = "qcom,pm7250b-charger";
 			reg = <0x1000>;
+			interrupts = <PM7250B_SID 0x13 0x4 IRQ_TYPE_EDGE_BOTH>;
+			interrupt-names = "usb-plugin";
 			status = "disabled";
 		};
 

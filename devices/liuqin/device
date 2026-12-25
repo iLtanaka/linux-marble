@@ -1,0 +1,5 @@
+# Xiaomi Pad 6 Pro
+name='Xiaomi Pad 6 Pro'
+vendor=qcom
+soc=sm8475
+boot=android-gki

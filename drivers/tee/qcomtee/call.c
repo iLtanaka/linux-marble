@@ -5,6 +5,8 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/cred.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/tee.h>
 #include <linux/platform_device.h>
@@ -632,27 +634,57 @@ static void qcomtee_get_version(struct tee_device *teedev,
 	*vers = v;
 }
 
+/* Older SM8250 firmware exposes FeatureVersions through registerLegacy. */
+static struct qcomtee_object *
+qcomtee_legacy_version_env(struct qcomtee_object_invoke_ctx *oic)
+{
+	struct qcomtee_arg u[3] = {};
+	u32 uid = from_kuid(&init_user_ns, current_euid());
+	/* CBOR map of the caller UID (key 1) and client name (key 3). */
+	u8 client[] = {
+		0xa2, 1, 0x1a, uid >> 24, uid >> 16, uid >> 8, uid,
+		3, 0x6c, 'q', 't', 'e', 'e', '-', 'v', 'e', 'r', 's', 'i', 'o', 'n',
+	};
+	int ret, result;
+
+	u[0].b.addr = client;
+	u[0].b.size = sizeof(client);
+	u[0].type = QCOMTEE_ARG_TYPE_IB;
+	u[1].type = QCOMTEE_ARG_TYPE_OO;
+	ret = qcomtee_object_do_invoke(oic, ROOT_QCOMTEE_OBJECT,
+				       QCOMTEE_ROOT_OP_REG_LEGACY, u, &result);
+	if (ret || result)
+		return NULL_QCOMTEE_OBJECT;
+
+	return u[1].o;
+}
+
 /**
  * qcomtee_get_qtee_feature_list() - Query QTEE features versions.
  * @ctx: TEE context.
  * @id: ID of the feature to query.
  * @version: version of the feature.
+ * @legacy: use registerLegacy to query older firmware.
  *
  * Used to query the verion of features supported by QTEE.
  */
 static void qcomtee_get_qtee_feature_list(struct tee_context *ctx, u32 id,
-					  u32 *version)
+					  u32 *version, bool legacy)
 {
 	struct qcomtee_object *client_env, *service;
 	struct qcomtee_arg u[3] = { 0 };
-	int result;
+	u32 value = 0;
+	int ret, result;
 
 	struct qcomtee_object_invoke_ctx *oic __free(kfree) =
 		qcomtee_object_invoke_ctx_alloc(ctx);
 	if (!oic)
 		return;
 
-	client_env = qcomtee_object_get_client_env(oic);
+	if (legacy)
+		client_env = qcomtee_legacy_version_env(oic);
+	else
+		client_env = qcomtee_object_get_client_env(oic);
 	if (client_env == NULL_QCOMTEE_OBJECT)
 		return;
 
@@ -668,12 +700,14 @@ static void qcomtee_get_qtee_feature_list(struct tee_context *ctx, u32 id,
 	u[0].type = QCOMTEE_ARG_TYPE_IB;
 
 	/* OB: Version returned. */
-	u[1].b.addr = version;
-	u[1].b.size = sizeof(*version);
+	u[1].b.addr = &value;
+	u[1].b.size = sizeof(value);
 	u[1].type = QCOMTEE_ARG_TYPE_OB;
 
-	qcomtee_object_do_invoke(oic, service, QCOMTEE_FEATURE_VER_OP_GET, u,
-				 &result);
+	ret = qcomtee_object_do_invoke(oic, service, QCOMTEE_FEATURE_VER_OP_GET,
+				       u, &result);
+	if (!ret && !result && u[1].b.size == sizeof(value))
+		*version = value;
 
 out_failed:
 	qcomtee_object_put(service);
@@ -703,6 +737,7 @@ static int qcomtee_probe(struct platform_device *pdev)
 	struct tee_shm_pool *pool;
 	struct tee_context *ctx;
 	struct qcomtee *qcomtee;
+	bool sm8250;
 	int err;
 
 	qcomtee = kzalloc_obj(*qcomtee);
@@ -754,7 +789,18 @@ static int qcomtee_probe(struct platform_device *pdev)
 	/* Get QTEE verion. */
 	qcomtee_get_qtee_feature_list(qcomtee->ctx,
 				      QCOMTEE_FEATURE_VER_OP_GET_QTEE_ID,
-				      &qcomtee->qtee_version);
+				      &qcomtee->qtee_version, false);
+	sm8250 = pdev->dev.parent &&
+		 of_device_is_compatible(pdev->dev.parent->of_node, "qcom,scm-sm8250");
+	if (!qcomtee->qtee_version && sm8250)
+		qcomtee_get_qtee_feature_list(qcomtee->ctx,
+					      QCOMTEE_FEATURE_VER_OP_GET_QTEE_ID,
+					      &qcomtee->qtee_version, true);
+
+	qcomtee->single_release = sm8250 &&
+		QTEE_VERSION_GET_MAJOR(qcomtee->qtee_version) == 5 &&
+		QTEE_VERSION_GET_MINOR(qcomtee->qtee_version) == 2 &&
+		!QTEE_VERSION_GET_PATCH(qcomtee->qtee_version);
 
 	pr_info("QTEE version %u.%u.%u\n",
 		QTEE_VERSION_GET_MAJOR(qcomtee->qtee_version),

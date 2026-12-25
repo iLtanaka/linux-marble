@@ -23,6 +23,12 @@ properties:
       - qcom,wcd9380-codec
       - qcom,wcd9385-codec
 
+  extcon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: |
+      Phandle to the USB Type-C analog audio switch reporting headphone
+      insertion and removal in place of a mechanical jack switch.
+
   mux-controls:
     description: A reference to the audio mux switch for
       switching CTIA/OMTP Headset types

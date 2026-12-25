@@ -42,6 +42,7 @@ struct ath11k_ahb {
 	const char *ol_cpr_vreg;
 	struct notifier_block ssr_nb;
 	void *ssr_notifier;
+	bool irq_wake_enabled;
 };
 
 static inline struct ath11k_ahb *ath11k_ahb_priv(struct ath11k_base *ab)

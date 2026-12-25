@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/nanosic,wn8030.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Nanosic WN8030 keyboard bridge
+
+maintainers:
+  - Erwin <yzddmr7@gmail.com>
+
+description:
+  The Nanosic WN8030 bridges a detachable keyboard and touchpad to the host
+  over I2C. It exposes separate data and wake interrupts, a reset line, a
+  wake control line, and a supply.
+
+properties:
+  compatible:
+    items:
+      - const: xiaomi,liuqin-keyboard
+      - const: nanosic,wn8030
+
+  reg:
+    maxItems: 1
+
+  interrupts-extended:
+    minItems: 2
+    maxItems: 2
+
+  interrupt-names:
+    items:
+      - const: data
+      - const: wakeup
+
+  vdd-supply: true
+  reset-gpios: true
+  wake-gpios: true
+  wakeup-source: true
+  pinctrl-0: true
+  pinctrl-names: true
+
+required:
+  - compatible
+  - reg
+  - interrupts-extended
+  - interrupt-names
+  - vdd-supply
+  - reset-gpios
+  - wake-gpios
+  - wakeup-source
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        keyboard@4c {
+            compatible = "xiaomi,liuqin-keyboard", "nanosic,wn8030";
+            reg = <0x4c>;
+            interrupts-extended = <&gpio 50 IRQ_TYPE_EDGE_RISING>,
+                                  <&gpio 46 IRQ_TYPE_EDGE_RISING>;
+            interrupt-names = "data", "wakeup";
+            vdd-supply = <&regulator>;
+            reset-gpios = <&gpio 83 GPIO_ACTIVE_LOW>;
+            wake-gpios = <&gpio 42 GPIO_ACTIVE_HIGH>;
+            wakeup-source;
+        };
+    };
+...

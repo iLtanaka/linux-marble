@@ -39,6 +39,7 @@ properties:
               - qcom,sdm845-cci
               - qcom,shikra-cci
               - qcom,sm6150-cci
+              - qcom,sm6225-cci
               - qcom,sm6350-cci
               - qcom,sm7250-cci
               - qcom,sm8250-cci
@@ -72,6 +73,15 @@ properties:
   reg:
     maxItems: 1
 
+  qcom,serialize-masters:
+    type: boolean
+    description:
+      The two CCI masters share the controller's reset and register space, so
+      a reset of one master must not run concurrently with transfers on either
+      master. Take the transfer lock for shared access during transfers and
+      exclusively for per-master resets, and reset only the failed master,
+      leaving the peer's queues intact.
+
 patternProperties:
   "^i2c-bus@[01]$":
     $ref: /schemas/i2c/i2c-controller.yaml#
@@ -83,6 +93,11 @@ patternProperties:
 
       clock-frequency:
         default: 100000
+
+      vbus-supply:
+        description:
+          Supply of the bus's pull-ups, if it can be switched off. It is kept
+          on while the controller is in use.
 
 required:
   - compatible
@@ -144,6 +159,7 @@ allOf:
               - qcom,qcm2290-cci
               - qcom,qcs8300-cci
               - qcom,shikra-cci
+              - qcom,sm6225-cci
               - qcom,sm8750-cci
     then:
       properties:

@@ -91,7 +91,7 @@ enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
 					    const struct drm_display_mode *mode);
 unsigned long msm_dsi_host_get_mode_flags(struct mipi_dsi_host *host);
 int msm_dsi_host_register(struct mipi_dsi_host *host);
-void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host);
+void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host, struct device *kms);
 void msm_dsi_host_drop_boot_stream(struct mipi_dsi_host *host);
 bool msm_dsi_host_holds_boot_stream(struct mipi_dsi_host *host);
 bool msm_dsi_host_boot_stream_fits(struct mipi_dsi_host *host, bool is_bonded_dsi);
@@ -120,6 +120,8 @@ void dsi_link_clk_disable_6g(struct msm_dsi_host *msm_host);
 void dsi_link_clk_disable_v2(struct msm_dsi_host *msm_host);
 unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_dsi,
 				    const struct drm_display_mode *mode);
+unsigned long dsi_cmd_pixel_rate(struct mipi_dsi_host *host, bool is_bonded_dsi,
+				 const struct drm_display_mode *mode);
 int dsi_tx_buf_alloc_6g(struct msm_dsi_host *msm_host, int size);
 int dsi_tx_buf_alloc_v2(struct msm_dsi_host *msm_host, int size);
 void *dsi_tx_buf_get_6g(struct msm_dsi_host *msm_host);

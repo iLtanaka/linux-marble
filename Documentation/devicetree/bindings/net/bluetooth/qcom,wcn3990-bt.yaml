@@ -36,6 +36,11 @@ properties:
   vddxo-supply:
     description: VDD_XO supply regulator handle
 
+  swctrl-gpios:
+    maxItems: 1
+    description: gpio specifier is used to find status
+                 of clock supply to SoC
+
 required:
   - compatible
   - vddch0-supply
@@ -47,6 +52,16 @@ allOf:
   - $ref: bluetooth-controller.yaml#
   - $ref: qcom,bluetooth-common.yaml
   - $ref: /schemas/serial/serial-peripheral-props.yaml#
+
+  - if:
+      properties:
+        compatible:
+          const: qcom,wcn3991-bt
+    then:
+      properties:
+        swctrl-gpios:
+          maxItems: 1
+          description: Input reporting the controller clock supply status.
 
 unevaluatedProperties: false
 

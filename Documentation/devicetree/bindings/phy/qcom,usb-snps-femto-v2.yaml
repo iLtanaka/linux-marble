@@ -43,12 +43,16 @@ properties:
     const: 0
 
   clocks:
+    minItems: 1
     items:
       - description: rpmhcc ref clock
+      - description: AHB clock of the register interface
 
   clock-names:
+    minItems: 1
     items:
       - const: ref
+      - const: cfg_ahb
 
   resets:
     items:

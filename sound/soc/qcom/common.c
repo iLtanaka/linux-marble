@@ -23,7 +23,7 @@ static const struct snd_soc_dapm_widget qcom_jack_snd_widgets[] = {
 	SND_SOC_DAPM_SPK("DP7 Jack", NULL),
 };
 
-static struct device_node *qcom_snd_get_link_node(struct snd_soc_pcm_runtime *rtd)
+struct device_node *qcom_snd_get_link_node(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_card *card = rtd->card;
@@ -56,6 +56,7 @@ static struct device_node *qcom_snd_get_link_node(struct snd_soc_pcm_runtime *rt
 
 	return NULL;
 }
+EXPORT_SYMBOL_GPL(qcom_snd_get_link_node);
 
 static int qcom_snd_parse_tdm_slot(struct device_node *np,
 				   struct qcom_snd_tdm_slot_cfg *cfg)
@@ -156,7 +157,8 @@ int qcom_snd_apply_dai_tdm_slots_cfg(struct snd_soc_pcm_runtime *rtd,
 					       codec_cfg->rx_mask,
 					       codec_cfg->slots,
 					       codec_cfg->slot_width);
-		if (ret)
+		/* Some codecs, including CS35L41, use fixed first-slot routing. */
+		if (ret && ret != -ENOTSUPP)
 			return ret;
 	}
 

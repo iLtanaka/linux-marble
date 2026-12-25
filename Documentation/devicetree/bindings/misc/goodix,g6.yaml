@@ -11,14 +11,15 @@ maintainers:
 
 description: |
   Power, reset and interrupt wiring for a Goodix G6 under-display optical
-  fingerprint sensor. The secure world owns the sensor's SPI bus:
-  Trusty drives the SPI controller and biometric commands go to the
-  sensor's signed trusted application. Linux clocks that controller, so
-  it keeps the controller's clocks running while the sensor is in use.
+  fingerprint sensor. The secure world owns the sensor's SPI bus.
+  On platforms where Linux gates the SPI controller's clocks, keep
+  the clocks running while the sensor is in use.
 
 properties:
   compatible:
-    const: goodix,g6
+    enum:
+      - goodix,g6
+      - goodix,g7-udfps
 
   reset-gpios:
     maxItems: 1
@@ -46,7 +47,6 @@ required:
   - compatible
   - reset-gpios
   - interrupt-gpios
-  - clocks
 
 additionalProperties: false
 

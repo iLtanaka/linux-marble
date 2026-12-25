@@ -7,6 +7,7 @@
 #include <linux/platform_device.h>
 #include <linux/device.h>
 #include <linux/delay.h>
+#include <linux/extcon.h>
 #include <linux/gpio/consumer.h>
 #include <linux/kernel.h>
 #include <linux/pm_runtime.h>
@@ -21,6 +22,7 @@
 #include <sound/soc-dapm.h>
 #include <linux/mux/consumer.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #include "wcd-clsh-v2.h"
 #include "wcd-common.h"
@@ -161,6 +163,10 @@ struct wcd938x_priv {
 	struct irq_domain *virq;
 	struct regmap_irq_chip_data *irq_chip;
 	struct snd_soc_jack *jack;
+	struct extcon_dev *extcon;
+	struct notifier_block typec_nb;
+	struct work_struct typec_work;
+	bool typec_plugged;
 	unsigned long status_mask;
 	s32 micb_ref[WCD938X_MAX_MICBIAS];
 	s32 pullup_ref[WCD938X_MAX_MICBIAS];
@@ -3127,10 +3133,64 @@ err_free_clsh_ctrl:
 	return ret;
 }
 
+static void wcd938x_typec_work(struct work_struct *work)
+{
+	struct wcd938x_priv *wcd = container_of(work, struct wcd938x_priv, typec_work);
+	struct device *dev = wcd->common.dev;
+	int plugged, ret;
+
+	/* Read the current route, including accessories present at jack setup. */
+	plugged = extcon_get_state(wcd->extcon, EXTCON_JACK_HEADPHONE);
+	if (plugged < 0) {
+		dev_err(dev, "Failed to read Type-C headset state: %d\n", plugged);
+		return;
+	}
+	if (plugged == wcd->typec_plugged)
+		return;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0) {
+		dev_err(dev, "Failed to resume for Type-C headset event: %d\n", ret);
+		return;
+	}
+
+	if (plugged)
+		ret = wcd_mbhc_typec_report_plug(wcd->wcd_mbhc);
+	else
+		ret = wcd_mbhc_typec_report_unplug(wcd->wcd_mbhc);
+
+	pm_runtime_put_autosuspend(dev);
+	if (ret)
+		dev_err(dev, "Failed to report Type-C headset event: %d\n", ret);
+	else
+		wcd->typec_plugged = plugged;
+}
+
+static int wcd938x_typec_event(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct wcd938x_priv *wcd = container_of(nb, struct wcd938x_priv, typec_nb);
+
+	queue_work(system_freezable_wq, &wcd->typec_work);
+
+	return NOTIFY_OK;
+}
+
+static void wcd938x_typec_stop(struct wcd938x_priv *wcd)
+{
+	if (!IS_REACHABLE(CONFIG_EXTCON) || !wcd->extcon || !wcd->jack)
+		return;
+
+	extcon_unregister_notifier(wcd->extcon, EXTCON_JACK_HEADPHONE, &wcd->typec_nb);
+	cancel_work_sync(&wcd->typec_work);
+	wcd->typec_plugged = false;
+	wcd->jack = NULL;
+}
+
 static void wcd938x_soc_codec_remove(struct snd_soc_component *component)
 {
 	struct wcd938x_priv *wcd938x = snd_soc_component_get_drvdata(component);
 
+	wcd938x_typec_stop(wcd938x);
 	wcd938x_mbhc_deinit(component);
 
 	free_irq(wcd938x->aux_pdm_wd_int, wcd938x);
@@ -3144,11 +3204,30 @@ static int wcd938x_codec_set_jack(struct snd_soc_component *comp,
 				  struct snd_soc_jack *jack, void *data)
 {
 	struct wcd938x_priv *wcd = dev_get_drvdata(comp->dev);
+	int ret;
 
-	if (jack)
-		return wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
-	else
+	if (jack && jack == wcd->jack)
+		return 0;
+
+	wcd938x_typec_stop(wcd);
+	if (!jack) {
 		wcd_mbhc_stop(wcd->wcd_mbhc);
+		return 0;
+	}
+
+	ret = wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
+	if (ret || !IS_REACHABLE(CONFIG_EXTCON) || !wcd->extcon)
+		return ret;
+
+	/* The MBHC Type-C helpers require a live jack and its configuration. */
+	ret = extcon_register_notifier(wcd->extcon, EXTCON_JACK_HEADPHONE, &wcd->typec_nb);
+	if (ret) {
+		wcd_mbhc_stop(wcd->wcd_mbhc);
+		return ret;
+	}
+
+	wcd->jack = jack;
+	queue_work(system_freezable_wq, &wcd->typec_work);
 
 	return 0;
 }
@@ -3224,7 +3303,9 @@ static int wcd938x_populate_dt_data(struct wcd938x_priv *wcd938x, struct device 
 					     "us-euro swap Control GPIO not found\n");
 	}
 
-	cfg->swap_gnd_mic = wcd938x_swap_gnd_mic;
+	/* Only a board with a US/Euro switch can swap GND and MIC. */
+	if (wcd938x->us_euro_mux || wcd938x->us_euro_gpio)
+		cfg->swap_gnd_mic = wcd938x_swap_gnd_mic;
 
 	ret = devm_regulator_bulk_get_enable(dev, ARRAY_SIZE(wcd938x_supplies),
 					     wcd938x_supplies);
@@ -3245,6 +3326,20 @@ static int wcd938x_populate_dt_data(struct wcd938x_priv *wcd938x, struct device 
 	cfg->hph_thr = 50;
 
 	wcd_dt_parse_mbhc_data(dev, cfg);
+
+	if (of_property_present(dev->of_node, "extcon")) {
+		if (!IS_REACHABLE(CONFIG_EXTCON))
+			return dev_err_probe(dev, -EOPNOTSUPP, "Type-C audio requires extcon\n");
+
+		wcd938x->extcon = extcon_get_edev_by_phandle(dev, 0);
+		if (IS_ERR(wcd938x->extcon))
+			return dev_err_probe(dev, PTR_ERR(wcd938x->extcon),
+					     "Failed to get Type-C audio switch\n");
+
+		cfg->typec_analog_mux = true;
+		wcd938x->typec_nb.notifier_call = wcd938x_typec_event;
+		INIT_WORK(&wcd938x->typec_work, wcd938x_typec_work);
+	}
 
 	return 0;
 }

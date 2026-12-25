@@ -128,6 +128,86 @@ int devm_drm_panel_add(struct device *dev, struct drm_panel *panel)
 }
 EXPORT_SYMBOL(devm_drm_panel_add);
 
+static void drm_panel_notify_prepared_locked(struct drm_panel *panel)
+{
+	struct drm_panel_follower *follower;
+	int ret;
+
+	if (panel->followers_prepared)
+		return;
+
+	panel->followers_prepared = true;
+	list_for_each_entry(follower, &panel->followers, list) {
+		if (!follower->funcs->panel_prepared)
+			continue;
+
+		ret = follower->funcs->panel_prepared(follower);
+		if (ret < 0)
+			dev_info(panel->dev, "%ps failed: %d\n",
+				 follower->funcs->panel_prepared, ret);
+	}
+}
+
+static void drm_panel_notify_unpreparing_locked(struct drm_panel *panel)
+{
+	struct drm_panel_follower *follower;
+	int ret;
+
+	if (!panel->followers_prepared)
+		return;
+
+	list_for_each_entry(follower, &panel->followers, list) {
+		if (!follower->funcs->panel_unpreparing)
+			continue;
+
+		ret = follower->funcs->panel_unpreparing(follower);
+		if (ret < 0)
+			dev_info(panel->dev, "%ps failed: %d\n",
+				 follower->funcs->panel_unpreparing, ret);
+	}
+	panel->followers_prepared = false;
+}
+
+static void drm_panel_notify_enabled_locked(struct drm_panel *panel)
+{
+	struct drm_panel_follower *follower;
+	int ret;
+
+	if (panel->followers_enabled)
+		return;
+
+	panel->followers_enabled = true;
+	list_for_each_entry(follower, &panel->followers, list) {
+		if (!follower->funcs->panel_enabled)
+			continue;
+
+		ret = follower->funcs->panel_enabled(follower);
+		if (ret < 0)
+			dev_info(panel->dev, "%ps failed: %d\n",
+				 follower->funcs->panel_enabled, ret);
+	}
+}
+
+static void drm_panel_notify_disabling_locked(struct drm_panel *panel)
+{
+	struct drm_panel_follower *follower;
+	int ret;
+
+	if (!panel->followers_enabled)
+		return;
+
+	list_for_each_entry(follower, &panel->followers, list) {
+		if (!follower->funcs->panel_disabling)
+			continue;
+
+		ret = follower->funcs->panel_disabling(follower);
+		if (ret < 0)
+			dev_info(panel->dev, "%ps failed: %d\n",
+				 follower->funcs->panel_disabling, ret);
+	}
+	panel->followers_enabled = false;
+}
+
 /**
  * drm_panel_prepare - power on a panel
  * @panel: DRM panel
@@ -140,7 +220,6 @@ EXPORT_SYMBOL(devm_drm_panel_add);
  */
 void drm_panel_prepare(struct drm_panel *panel)
 {
-	struct drm_panel_follower *follower;
 	int ret;
 
 	if (!panel)
@@ -160,15 +239,8 @@ void drm_panel_prepare(struct drm_panel *panel)
 	}
 	panel->prepared = true;
 
-	list_for_each_entry(follower, &panel->followers, list) {
-		if (!follower->funcs->panel_prepared)
-			continue;
-
-		ret = follower->funcs->panel_prepared(follower);
-		if (ret < 0)
-			dev_info(panel->dev, "%ps failed: %d\n",
-				 follower->funcs->panel_prepared, ret);
-	}
+	if (!panel->followers_suppressed)
+		drm_panel_notify_prepared_locked(panel);
 
 exit:
 	mutex_unlock(&panel->follower_lock);
@@ -186,7 +258,6 @@ EXPORT_SYMBOL(drm_panel_prepare);
  */
 void drm_panel_unprepare(struct drm_panel *panel)
 {
-	struct drm_panel_follower *follower;
 	int ret;
 
 	if (!panel)
@@ -208,15 +279,7 @@ void drm_panel_unprepare(struct drm_panel *panel)
 
 	mutex_lock(&panel->follower_lock);
 
-	list_for_each_entry(follower, &panel->followers, list) {
-		if (!follower->funcs->panel_unpreparing)
-			continue;
-
-		ret = follower->funcs->panel_unpreparing(follower);
-		if (ret < 0)
-			dev_info(panel->dev, "%ps failed: %d\n",
-				 follower->funcs->panel_unpreparing, ret);
-	}
+	drm_panel_notify_unpreparing_locked(panel);
 
 	if (panel->funcs && panel->funcs->unprepare) {
 		ret = panel->funcs->unprepare(panel);
@@ -224,6 +287,7 @@ void drm_panel_unprepare(struct drm_panel *panel)
 			goto exit;
 	}
 	panel->prepared = false;
+	panel->followers_suppressed = false;
 
 exit:
 	mutex_unlock(&panel->follower_lock);
@@ -242,7 +306,6 @@ EXPORT_SYMBOL(drm_panel_unprepare);
  */
 void drm_panel_enable(struct drm_panel *panel)
 {
-	struct drm_panel_follower *follower;
 	int ret;
 
 	if (!panel)
@@ -267,14 +330,10 @@ void drm_panel_enable(struct drm_panel *panel)
 		DRM_DEV_INFO(panel->dev, "failed to enable backlight: %d\n",
 			     ret);
 
-	list_for_each_entry(follower, &panel->followers, list) {
-		if (!follower->funcs->panel_enabled)
-			continue;
-
-		ret = follower->funcs->panel_enabled(follower);
-		if (ret < 0)
-			dev_info(panel->dev, "%ps failed: %d\n",
-				 follower->funcs->panel_enabled, ret);
+	if (!panel->followers_suppressed) {
+		if (panel->prepared)
+			drm_panel_notify_prepared_locked(panel);
+		drm_panel_notify_enabled_locked(panel);
 	}
 
 exit:
@@ -292,7 +351,6 @@ EXPORT_SYMBOL(drm_panel_enable);
  */
 void drm_panel_disable(struct drm_panel *panel)
 {
-	struct drm_panel_follower *follower;
 	int ret;
 
 	if (!panel)
@@ -314,15 +372,7 @@ void drm_panel_disable(struct drm_panel *panel)
 
 	mutex_lock(&panel->follower_lock);
 
-	list_for_each_entry(follower, &panel->followers, list) {
-		if (!follower->funcs->panel_disabling)
-			continue;
-
-		ret = follower->funcs->panel_disabling(follower);
-		if (ret < 0)
-			dev_info(panel->dev, "%ps failed: %d\n",
-				 follower->funcs->panel_disabling, ret);
-	}
+	drm_panel_notify_disabling_locked(panel);
 
 	ret = backlight_disable(panel->backlight);
 	if (ret < 0)
@@ -340,6 +390,29 @@ exit:
 	mutex_unlock(&panel->follower_lock);
 }
 EXPORT_SYMBOL(drm_panel_disable);
+
+/**
+ * drm_panel_wake_followers - notify suppressed followers on a lit panel
+ * @panel: DRM panel
+ *
+ * Clears @panel->followers_suppressed and delivers any deferred prepared and
+ * enabled notifications to registered followers if the panel is currently
+ * prepared/enabled.
+ */
+void drm_panel_wake_followers(struct drm_panel *panel)
+{
+	if (!panel)
+		return;
+
+	mutex_lock(&panel->follower_lock);
+	panel->followers_suppressed = false;
+	if (panel->prepared)
+		drm_panel_notify_prepared_locked(panel);
+	if (panel->enabled)
+		drm_panel_notify_enabled_locked(panel);
+	mutex_unlock(&panel->follower_lock);
+}
+EXPORT_SYMBOL(drm_panel_wake_followers);
 
 /**
  * drm_panel_get_modes - probe the available display modes of a panel
@@ -602,13 +675,13 @@ int drm_panel_add_follower(struct device *follower_dev,
 	mutex_lock(&panel->follower_lock);
 
 	list_add_tail(&follower->list, &panel->followers);
-	if (panel->prepared && follower->funcs->panel_prepared) {
+	if (panel->followers_prepared && follower->funcs->panel_prepared) {
 		ret = follower->funcs->panel_prepared(follower);
 		if (ret < 0)
 			dev_info(panel->dev, "%ps failed: %d\n",
 				 follower->funcs->panel_prepared, ret);
 	}
-	if (panel->enabled && follower->funcs->panel_enabled) {
+	if (panel->followers_enabled && follower->funcs->panel_enabled) {
 		ret = follower->funcs->panel_enabled(follower);
 		if (ret < 0)
 			dev_info(panel->dev, "%ps failed: %d\n",
@@ -638,13 +711,13 @@ void drm_panel_remove_follower(struct drm_panel_follower *follower)
 
 	mutex_lock(&panel->follower_lock);
 
-	if (panel->enabled && follower->funcs->panel_disabling) {
+	if (panel->followers_enabled && follower->funcs->panel_disabling) {
 		ret = follower->funcs->panel_disabling(follower);
 		if (ret < 0)
 			dev_info(panel->dev, "%ps failed: %d\n",
 				 follower->funcs->panel_disabling, ret);
 	}
-	if (panel->prepared && follower->funcs->panel_unpreparing) {
+	if (panel->followers_prepared && follower->funcs->panel_unpreparing) {
 		ret = follower->funcs->panel_unpreparing(follower);
 		if (ret < 0)
 			dev_info(panel->dev, "%ps failed: %d\n",

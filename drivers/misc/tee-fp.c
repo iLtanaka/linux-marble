@@ -24,6 +24,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/poll.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
@@ -36,6 +37,7 @@ struct tee_fp_data {
 };
 
 struct tee_fp {
+	struct device *dev;
 	struct miscdevice misc;
 	unsigned int settle_us; /* After reset is released. */
 	bool retain_in_suspend;
@@ -49,7 +51,7 @@ struct tee_fp {
 	atomic_t sequence;
 	u32 seen, reset_sequence;
 	int irq;
-	bool opened, powered, removed, suspended_powered;
+	bool opened, powered, removed, suspended_powered, suspended_wakeup;
 };
 
 static void tee_fp_free(struct kref *ref)
@@ -109,6 +111,8 @@ static irqreturn_t tee_fp_irq(int irq, void *data)
 {
 	struct tee_fp *fp = data;
 
+	if (device_may_wakeup(fp->dev))
+		pm_wakeup_event(fp->dev, 3000);
 	atomic_inc(&fp->sequence);
 	wake_up_interruptible(&fp->wait);
 	return IRQ_HANDLED;
@@ -256,6 +260,7 @@ static int tee_fp_probe(struct platform_device *pdev)
 	fp = kzalloc_obj(*fp);
 	if (!fp)
 		return -ENOMEM;
+	fp->dev = dev;
 	mutex_init(&fp->lock);
 	kref_init(&fp->ref);
 	init_waitqueue_head(&fp->wait);
@@ -305,6 +310,7 @@ static int tee_fp_probe(struct platform_device *pdev)
 		devm_free_irq(dev, fp->irq, fp);
 		goto fail;
 	}
+	device_init_wakeup(dev, device_property_read_bool(dev, "wakeup-source"));
 	platform_set_drvdata(pdev, fp);
 	return 0;
  fail:
@@ -316,6 +322,7 @@ static void tee_fp_remove(struct platform_device *pdev)
 {
 	struct tee_fp *fp = platform_get_drvdata(pdev);
 
+	device_init_wakeup(&pdev->dev, false);
 	misc_deregister(&fp->misc);
 	mutex_lock(&fp->lock);
 	fp->removed = true;
@@ -337,6 +344,12 @@ static int tee_fp_suspend(struct device *dev)
 		if (!fp->retain_in_suspend) {
 			/* Retained sensor sleep and wake-on-finger need separate validation. */
 			ret = -EBUSY;
+		} else if (device_may_wakeup(dev)) {
+			ret = enable_irq_wake(fp->irq);
+			if (!ret) {
+				clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
+				fp->suspended_wakeup = true;
+			}
 		} else {
 			disable_irq(fp->irq);
 			clk_bulk_disable_unprepare(fp->num_clks, fp->clks);
@@ -353,7 +366,13 @@ static int tee_fp_resume(struct device *dev)
 	int ret = 0;
 
 	mutex_lock(&fp->lock);
-	if (fp->suspended_powered) {
+	if (fp->suspended_wakeup) {
+		ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
+		if (!ret) {
+			disable_irq_wake(fp->irq);
+			fp->suspended_wakeup = false;
+		}
+	} else if (fp->suspended_powered) {
 		ret = clk_bulk_prepare_enable(fp->num_clks, fp->clks);
 		if (!ret) {
 			enable_irq(fp->irq);
@@ -366,13 +385,9 @@ static int tee_fp_resume(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(tee_fp_pm_ops, tee_fp_suspend, tee_fp_resume);
 
-static const struct tee_fp_data tee_fp_goodix_g3s_data = {
+static const struct tee_fp_data tee_fp_5ms_retain_data = {
 	.settle_us = 5000,
 	.retain_in_suspend = true,
-};
-
-static const struct tee_fp_data tee_fp_5ms_data = {
-	.settle_us = 5000,
 };
 
 static const struct tee_fp_data tee_fp_10ms_data = {
@@ -384,9 +399,12 @@ static const struct of_device_id tee_fp_of_match[] = {
 	 * Stock gf_hw_reset settles 5 ms, anc_reset 10 ms, and goodixfp
 	 * 10 ms when the sensor is opened.
 	 */
-	{ .compatible = "goodix,g3s", .data = &tee_fp_goodix_g3s_data },
+	{ .compatible = "fpc,fpc1542", .data = &tee_fp_5ms_retain_data },
+	{ .compatible = "goodix,g3s", .data = &tee_fp_5ms_retain_data },
+	{ .compatible = "goodix,gf3626", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "goodix,g6", .data = &tee_fp_10ms_data },
-	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_data },
+	{ .compatible = "goodix,g7-udfps", .data = &tee_fp_10ms_data },
+	{ .compatible = "goodix,gum5228", .data = &tee_fp_5ms_retain_data },
 	{ .compatible = "jiiov,jv0307", .data = &tee_fp_10ms_data },
 	{ }
 };

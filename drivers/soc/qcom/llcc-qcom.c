@@ -2382,6 +2382,99 @@ static const struct llcc_slice_config sm6350_data[] =  {
 	},
 };
 
+static const struct llcc_slice_config sm7250_data[] =  {
+	{
+		.usecase_id = LLCC_CPUSS,
+		.slice_id = 1,
+		.max_cap = 1536,
+		.priority = 1,
+		.fixed_size = true,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+		.activate_on_init = true,
+	}, {
+		.usecase_id = LLCC_AUDIO,
+		.slice_id = 6,
+		.max_cap = 1024,
+		.priority = 1,
+		.fixed_size = true,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	}, {
+		.usecase_id = LLCC_MDM,
+		.slice_id = 8,
+		.max_cap = 512,
+		.priority = 2,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	}, {
+		.usecase_id = LLCC_GPUHTW,
+		.slice_id = 11,
+		.max_cap = 256,
+		.priority = 1,
+		.fixed_size = true,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	}, {
+		.usecase_id = LLCC_GPU,
+		.slice_id = 12,
+		.max_cap = 1024,
+		.priority = 1,
+		.fixed_size = true,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	}, {
+		.usecase_id = LLCC_DISP,
+		.slice_id = 16,
+		.max_cap = 1536,
+		.priority = 1,
+		.fixed_size = true,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	}, {
+		.usecase_id = LLCC_MDMPNG,
+		.slice_id = 21,
+		.max_cap = 1024,
+		.priority = 1,
+		.fixed_size = true,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	}, {
+		.usecase_id = LLCC_AUDHW,
+		.slice_id = 22,
+		.max_cap = 1024,
+		.priority = 1,
+		.fixed_size = true,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	}, {
+		.usecase_id = LLCC_NPU,
+		.slice_id = 23,
+		.max_cap = 512,
+		.priority = 2,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	}, {
+		.usecase_id = LLCC_MODPE,
+		.slice_id = 29,
+		.max_cap = 128,
+		.priority = 1,
+		.fixed_size = true,
+		.bonus_ways = 0xfff,
+		.cache_mode = 0,
+		.retain_on_pc = true,
+	},
+};
+
 static const struct llcc_slice_config sm7150_data[] =  {
 	{
 		.usecase_id = LLCC_CPUSS,
@@ -3329,7 +3422,7 @@ static const struct llcc_slice_config sm8550_data[] =  {
 		.max_cap = 1792,
 		.priority = 7,
 		.fixed_size = true,
-		.bonus_ways = 0xfe00,
+		.res_ways = 0xfe00,
 		.cache_mode = 0,
 	}, {
 		.usecase_id = LLCC_ISLAND4,
@@ -3337,7 +3430,7 @@ static const struct llcc_slice_config sm8550_data[] =  {
 		.max_cap = 256,
 		.priority = 7,
 		.fixed_size = true,
-		.bonus_ways = 0x10000,
+		.res_ways = 0x10000,
 		.cache_mode = 0,
 	}, {
 		.usecase_id = LLCC_CAMEXP2,
@@ -4617,6 +4710,15 @@ static const struct qcom_llcc_config sm7150_cfg[] = {
 	},
 };
 
+static const struct qcom_llcc_config sm7250_cfg[] = {
+	{
+		.sct_data       = sm7250_data,
+		.size           = ARRAY_SIZE(sm7250_data),
+		.reg_offset	= llcc_v1_reg_offset,
+		.edac_reg_offset = &llcc_v1_edac_reg_offset,
+	},
+};
+
 static const struct qcom_llcc_config sm8150_cfg[] = {
 	{
 		.sct_data       = sm8150_data,
@@ -4789,6 +4891,11 @@ static const struct qcom_sct_config sm6350_cfgs = {
 static const struct qcom_sct_config sm7150_cfgs = {
 	.llcc_config	= sm7150_cfg,
 	.num_config	= ARRAY_SIZE(sm7150_cfg),
+};
+
+static const struct qcom_sct_config sm7250_cfgs = {
+	.llcc_config	= sm7250_cfg,
+	.num_config	= ARRAY_SIZE(sm7250_cfg),
 };
 
 static const struct qcom_sct_config sm8150_cfgs = {
@@ -5664,6 +5771,7 @@ static const struct of_device_id qcom_llcc_of_match[] = {
 	{ .compatible = "qcom,shikra-llcc", .data = &shikra_cfgs },
 	{ .compatible = "qcom,sm6350-llcc", .data = &sm6350_cfgs },
 	{ .compatible = "qcom,sm7150-llcc", .data = &sm7150_cfgs },
+	{ .compatible = "qcom,sm7250-llcc", .data = &sm7250_cfgs },
 	{ .compatible = "qcom,sm8150-llcc", .data = &sm8150_cfgs },
 	{ .compatible = "qcom,sm8250-llcc", .data = &sm8250_cfgs },
 	{ .compatible = "qcom,sm8350-llcc", .data = &sm8350_cfgs },

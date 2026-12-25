@@ -18,7 +18,17 @@ description:
 
 properties:
   compatible:
-    const: google,gs101-gsa
+    enum:
+      - google,gs101-gsa
+      - google,gs201-gsa
+
+  reg:
+    items:
+      - description: optional stage-2 MPU registers
+
+  reg-names:
+    items:
+      - const: s2mpu
 
   mboxes:
     maxItems: 1

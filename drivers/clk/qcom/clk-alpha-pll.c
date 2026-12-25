@@ -1819,15 +1819,29 @@ static int __alpha_pll_trion_set_rate(struct clk_hw *hw, unsigned long rate,
 	/* Wait for 2 reference cycles before checking the ACK bit. */
 	udelay(1);
 	regmap_read(pll->clkr.regmap, PLL_MODE(pll), &val);
-	if (!(val & latch_ack)) {
-		pr_err("Lucid PLL latch failed. Output may be unstable!\n");
-		return -EINVAL;
-	}
 
-	/* Return the latch input to 0 */
-	ret = regmap_update_bits(pll->clkr.regmap, PLL_MODE(pll), latch_bit, 0);
-	if (ret)
-		return ret;
+	/*
+	 * A PLL the bootloader left running, and that we therefore did not
+	 * configure, may still have PLL_UPDATE_BYPASS clear. The hardware then
+	 * applies the update itself and clears PLL_UPDATE when done; there is
+	 * no latch ACK to wait for. Downstream handles it the same way.
+	 */
+	if (latch_bit == PLL_UPDATE && !(val & PLL_UPDATE_BYPASS)) {
+		ret = wait_for_pll_update(pll);
+		if (ret)
+			return ret;
+	} else {
+		if (!(val & latch_ack)) {
+			pr_err("Lucid PLL latch failed. Output may be unstable!\n");
+			return -EINVAL;
+		}
+
+		/* Return the latch input to 0 */
+		ret = regmap_update_bits(pll->clkr.regmap, PLL_MODE(pll),
+					 latch_bit, 0);
+		if (ret)
+			return ret;
+	}
 
 	if (clk_hw_is_enabled(hw)) {
 		ret = wait_for_pll_enable_lock(pll);
@@ -2271,7 +2285,7 @@ static void zonda_pll_adjust_l_val(unsigned long rate, unsigned long prate, u32 
 	quotient = rate;
 	remainder = do_div(quotient, prate);
 
-	*l = rate + (u32)(remainder * 2 >= prate);
+	*l = quotient + (u32)(remainder * 2 >= prate);
 }
 
 static int clk_zonda_pll_set_rate(struct clk_hw *hw, unsigned long rate,

@@ -107,11 +107,18 @@ static void qcom_ipcc_unmask_irq(struct irq_data *irqd)
 	writel(hwirq, ipcc->base + IPCC_REG_RECV_SIGNAL_ENABLE);
 }
 
+static int qcom_ipcc_set_wake(struct irq_data *irqd, unsigned int on)
+{
+	struct qcom_ipcc *ipcc = irq_data_get_irq_chip_data(irqd);
+
+	return irq_set_irq_wake(ipcc->irq, on);
+}
+
 static struct irq_chip qcom_ipcc_irq_chip = {
 	.name = "ipcc",
 	.irq_mask = qcom_ipcc_mask_irq,
 	.irq_unmask = qcom_ipcc_unmask_irq,
-	.flags = IRQCHIP_SKIP_SET_WAKE,
+	.irq_set_wake = qcom_ipcc_set_wake,
 };
 
 static int qcom_ipcc_domain_map(struct irq_domain *d, unsigned int irq,

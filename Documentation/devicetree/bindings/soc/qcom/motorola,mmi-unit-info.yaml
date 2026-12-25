@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/motorola,mmi-unit-info.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Motorola unit info for the modem
+
+maintainers:
+  - Pol Hernandez <kaulfield@protonmail.com>
+
+description:
+  Motorola builds one modem firmware for several phones. The modem learns
+  which phone it runs on, and which radio variant, from a structure in
+  Qualcomm SMEM that the application processor fills before the modem
+  starts. Without it the modem brings up no RF hardware. This node gives
+  the values Motorola's bootloader passes as androidboot.device,
+  androidboot.carrier, androidboot.radio and the hardware revision.
+
+properties:
+  compatible:
+    const: motorola,mmi-unit-info
+
+  motorola,device:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: The phone's codename, as androidboot.device.
+
+  motorola,carrier:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: The carrier or region build, as androidboot.carrier.
+
+  motorola,radio:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: The radio variant, as androidboot.radio.
+
+  motorola,hwrev:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: The hardware revision, as androidboot.hwrev.
+
+required:
+  - compatible
+  - motorola,device
+  - motorola,radio
+
+additionalProperties: false
+
+examples:
+  - |
+    mmi-unit-info {
+        compatible = "motorola,mmi-unit-info";
+        motorola,device = "hawao";
+        motorola,carrier = "reteu";
+        motorola,radio = "EUAPEM";
+        motorola,hwrev = <0xc000>;
+    };

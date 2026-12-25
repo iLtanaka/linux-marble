@@ -19,6 +19,8 @@
 #include <linux/mfd/samsung/core.h>
 #include <linux/mfd/samsung/s2mpg10.h>
 #include <linux/mfd/samsung/s2mpg11.h>
+#include <linux/mfd/samsung/s2mpg12.h>
+#include <linux/mfd/samsung/s2mpg13.h>
 #include <linux/mfd/samsung/s2mps11.h>
 #include <linux/mfd/samsung/s2mps13.h>
 #include <linux/mfd/samsung/s2mps14.h>
@@ -2127,6 +2129,138 @@ static const struct regulator_desc s2mpu05_regulators[] = {
 	regulator_desc_s2mpu05_buck45(5),
 };
 
+/*
+ * S2MPG13 (gs201 sub-PMIC) LDOs, from Google's GPL s2mpg13-regulator.c.
+ * Where the enable field is two bits wide it is an operating mode, and
+ * "on" is 0b11 (normal).
+ */
+static const struct regulator_ops s2mpg13_ldo_ops = {
+	.list_voltage		= regulator_list_voltage_linear,
+	.map_voltage		= regulator_map_voltage_linear,
+	.is_enabled		= regulator_is_enabled_regmap,
+	.enable			= regulator_enable_regmap,
+	.disable		= regulator_disable_regmap,
+	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
+	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
+};
+
+#define regulator_desc_s2mpg13_ldo(_num, _g, _nvolt, _en_reg, _en_mask) {	\
+	.name		= "ldo"#_num"s",					\
+	.id		= S2MPG13_LDO##_num,					\
+	.of_match	= of_match_ptr("ldo"#_num"s"),				\
+	.regulators_node = of_match_ptr("regulators"),				\
+	.ops		= &s2mpg13_ldo_ops,					\
+	.type		= REGULATOR_VOLTAGE,					\
+	.owner		= THIS_MODULE,						\
+	.min_uV		= S2MPG13_LDO_MIN_G##_g,				\
+	.uV_step	= S2MPG13_LDO_STEP_G##_g,				\
+	.n_voltages	= _nvolt,						\
+	.vsel_reg	= S2MPG13_PMIC_L##_num##S_CTRL,				\
+	.vsel_mask	= (_nvolt) - 1,						\
+	.enable_reg	= S2MPG13_PMIC_##_en_reg,				\
+	.enable_mask	= _en_mask,						\
+	.enable_val	= _en_mask,						\
+	.enable_time	= S2MPG13_LDO_ENABLE_TIME,				\
+}
+
+#define regulator_desc_s2mpg13_ldo_own(_num, _g, _en_mask)			\
+	regulator_desc_s2mpg13_ldo(_num, _g, 64, L##_num##S_CTRL, _en_mask)
+
+static const struct regulator_desc s2mpg13_regulators[] = {
+	regulator_desc_s2mpg13_ldo(1, 4, 128, LDO_CTRL1, GENMASK(1, 0)),
+	regulator_desc_s2mpg13_ldo_own(2, 5, GENMASK(7, 6)),
+	regulator_desc_s2mpg13_ldo_own(3, 5, GENMASK(7, 6)),
+	regulator_desc_s2mpg13_ldo_own(4, 6, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(5, 7, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(6, 7, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(7, 6, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(8, 5, GENMASK(7, 6)),
+	regulator_desc_s2mpg13_ldo_own(9, 5, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(10, 6, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(11, 6, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(12, 6, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(13, 7, GENMASK(7, 6)),
+	regulator_desc_s2mpg13_ldo_own(14, 6, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(15, 7, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(16, 7, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(17, 6, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(18, 6, GENMASK(7, 6)),
+	regulator_desc_s2mpg13_ldo_own(19, 6, GENMASK(7, 6)),
+	regulator_desc_s2mpg13_ldo_own(20, 6, GENMASK(7, 6)),
+	regulator_desc_s2mpg13_ldo_own(21, 5, BIT(7)),
+	regulator_desc_s2mpg13_ldo_own(22, 6, BIT(7)),
+	regulator_desc_s2mpg13_ldo(23, 4, 128, LDO_CTRL1, GENMASK(3, 2)),
+	regulator_desc_s2mpg13_ldo(24, 4, 128, LDO_CTRL1, GENMASK(5, 4)),
+	regulator_desc_s2mpg13_ldo(25, 4, 128, LDO_CTRL1, BIT(7)),
+	regulator_desc_s2mpg13_ldo(26, 4, 128, LDO_CTRL2, GENMASK(1, 0)),
+	regulator_desc_s2mpg13_ldo_own(27, 6, GENMASK(7, 6)),
+	regulator_desc_s2mpg13_ldo_own(28, 7, BIT(7)),
+};
+
+/*
+ * S2MPG12 (gs201 main PMIC) LDOs, from Google's GPL s2mpg12-regulator.c.
+ * Rails with no DT node get no constraints, so the core never switches them.
+ */
+static const struct regulator_ops s2mpg12_ldo_ops = {
+	.list_voltage		= regulator_list_voltage_linear,
+	.map_voltage		= regulator_map_voltage_linear,
+	.is_enabled		= regulator_is_enabled_regmap,
+	.enable			= regulator_enable_regmap,
+	.disable		= regulator_disable_regmap,
+	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
+	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
+};
+
+#define regulator_desc_s2mpg12_ldo(_num, _g, _nvolt, _vsel, _en, _en_mask) { \
+	.name		= "ldo"#_num"m",					\
+	.id		= S2MPG12_LDO##_num,					\
+	.of_match	= of_match_ptr("ldo"#_num"m"),				\
+	.regulators_node = of_match_ptr("regulators"),				\
+	.ops		= &s2mpg12_ldo_ops,					\
+	.type		= REGULATOR_VOLTAGE,					\
+	.owner		= THIS_MODULE,						\
+	.min_uV		= S2MPG12_LDO_MIN_G##_g,				\
+	.uV_step	= S2MPG12_LDO_STEP_G##_g,				\
+	.n_voltages	= _nvolt,						\
+	.vsel_reg	= S2MPG12_PMIC_##_vsel,					\
+	.vsel_mask	= (_nvolt) - 1,						\
+	.enable_reg	= S2MPG12_PMIC_##_en,					\
+	.enable_mask	= _en_mask,						\
+	.enable_val	= _en_mask,						\
+	.enable_time	= S2MPG12_LDO_ENABLE_TIME,				\
+}
+
+static const struct regulator_desc s2mpg12_regulators[] = {
+	regulator_desc_s2mpg12_ldo(1, 2, 128, L1M_CTRL, L1M_CTRL, BIT(7)),
+	regulator_desc_s2mpg12_ldo(2, 4, 64, L2M_CTRL, L2M_CTRL, BIT(7)),
+	regulator_desc_s2mpg12_ldo(3, 2, 128, L3M_CTRL, L3M_CTRL, BIT(7)),
+	regulator_desc_s2mpg12_ldo(4, 4, 64, L4M_CTRL, L4M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(5, 3, 64, L5M_CTRL, L5M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(6, 3, 64, L6M_CTRL, L6M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(7, 2, 128, L7M_CTRL, LDO_CTRL1, GENMASK(1, 0)),
+	regulator_desc_s2mpg12_ldo(8, 3, 64, L8M_CTRL, L8M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(9, 4, 64, L9M_CTRL, L9M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(10, 5, 64, L10M_CTRL, L10M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(11, 2, 128, L11M_CTRL1, LDO_CTRL1, GENMASK(3, 2)),
+	regulator_desc_s2mpg12_ldo(12, 2, 128, L12M_CTRL1, LDO_CTRL1, GENMASK(5, 4)),
+	regulator_desc_s2mpg12_ldo(13, 2, 128, L13M_CTRL1, LDO_CTRL1, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(14, 4, 64, L14M_CTRL, L14M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(15, 2, 128, L15M_CTRL1, LDO_CTRL2, GENMASK(1, 0)),
+	regulator_desc_s2mpg12_ldo(16, 3, 64, L16M_CTRL, L16M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(17, 2, 128, L17M_CTRL, LDO_CTRL2, GENMASK(3, 2)),
+	regulator_desc_s2mpg12_ldo(18, 4, 64, L18M_CTRL, L18M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(19, 2, 128, L19M_CTRL, LDO_CTRL2, GENMASK(5, 4)),
+	regulator_desc_s2mpg12_ldo(20, 4, 64, L20M_CTRL, L20M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(21, 5, 64, L21M_CTRL, L21M_CTRL, BIT(7)),
+	regulator_desc_s2mpg12_ldo(22, 2, 128, L22M_CTRL, LDO_CTRL2, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(23, 4, 64, L23M_CTRL, L23M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(24, 4, 64, L24M_CTRL, L24M_CTRL, BIT(7)),
+	regulator_desc_s2mpg12_ldo(25, 4, 64, L25M_CTRL, L25M_CTRL, BIT(7)),
+	regulator_desc_s2mpg12_ldo(26, 5, 64, L26M_CTRL, L26M_CTRL, GENMASK(7, 6)),
+	regulator_desc_s2mpg12_ldo(27, 5, 64, L27M_CTRL, L27M_CTRL, BIT(7)),
+	regulator_desc_s2mpg12_ldo(28, 3, 64, L28M_CTRL, L28M_CTRL, BIT(7)),
+};
+
 static int s2mps11_handle_ext_control(struct s2mps11_info *s2mps11,
 				      struct regulator_dev *rdev)
 {
@@ -2186,6 +2320,16 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
 		rdev_num = ARRAY_SIZE(s2mpg11_regulators);
 		s2mpg1x_regulators = s2mpg11_regulators;
 		BUILD_BUG_ON(ARRAY_SIZE(s2mpg11_regulators) > S2MPS_REGULATOR_MAX);
+		break;
+	case S2MPG12:
+		rdev_num = ARRAY_SIZE(s2mpg12_regulators);
+		regulators = s2mpg12_regulators;
+		BUILD_BUG_ON(ARRAY_SIZE(s2mpg12_regulators) > S2MPS_REGULATOR_MAX);
+		break;
+	case S2MPG13:
+		rdev_num = ARRAY_SIZE(s2mpg13_regulators);
+		regulators = s2mpg13_regulators;
+		BUILD_BUG_ON(ARRAY_SIZE(s2mpg13_regulators) > S2MPS_REGULATOR_MAX);
 		break;
 	case S2MPS11X:
 		rdev_num = ARRAY_SIZE(s2mps11_regulators);
@@ -2268,6 +2412,8 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
 static const struct platform_device_id s2mps11_pmic_id[] = {
 	{ .name = "s2mpg10-regulator", .driver_data = S2MPG10 },
 	{ .name = "s2mpg11-regulator", .driver_data = S2MPG11 },
+	{ .name = "s2mpg12-regulator", .driver_data = S2MPG12 },
+	{ .name = "s2mpg13-regulator", .driver_data = S2MPG13 },
 	{ .name = "s2mps11-regulator", .driver_data = S2MPS11X },
 	{ .name = "s2mps13-regulator", .driver_data = S2MPS13X },
 	{ .name = "s2mps14-regulator", .driver_data = S2MPS14X },

@@ -23,6 +23,10 @@ struct snd_ar_control {
 	struct snd_soc_dapm_widget *w;
 	struct list_head node;
 	struct snd_soc_component *scomp;
+	/* Module parameter control: the reply to the last query */
+	struct mutex param_lock;
+	void *param_rsp;
+	size_t param_rsp_len;
 };
 
 static struct audioreach_graph_info *audioreach_tplg_alloc_graph_info(struct q6apm *apm,
@@ -305,8 +309,15 @@ audioreach_get_module_array(const struct snd_soc_tplg_private *private)
 	return NULL;
 }
 
+/*
+ * The private data of a module widget is a sequence of vendor arrays. An
+ * AudioReach blob (struct audioreach_module_priv_data: a configuration,
+ * SND_SOC_AR_TPLG_MODULE_CFG_TYPE, or an AMDB registration,
+ * SND_SOC_AR_TPLG_AMDB_REG_TYPE) gives in its size the bytes of the whole
+ * array, its header included, as a tuple array does.
+ */
 static struct audioreach_module_priv_data *
-audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
+audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private, u32 type)
 {
 	int sz;
 
@@ -317,7 +328,7 @@ audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
 		mod_array = (struct snd_soc_tplg_vendor_array *)((u8 *)private->array + sz);
 		array_size = le32_to_cpu(mod_array->size);
 
-		if (le32_to_cpu(mod_array->type) == SND_SOC_AR_TPLG_MODULE_CFG_TYPE) {
+		if (le32_to_cpu(mod_array->type) == type) {
 			u32 size = le32_to_cpu(mod_array->size);
 
 			/* The size covers the header and the parameter records. */
@@ -336,6 +347,221 @@ audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
 	}
 
 	return NULL;
+}
+
+/*
+ * An AMDB registration is the payload of AMDB_CMD_REGISTER_MODULES as the AMDB
+ * parses it: struct amdb_module_registration, then num_modules records of
+ * struct amdb_module_reg_info, file name and tag (no terminating NUL needed),
+ * each record padded to 4 bytes but the last. Check it, and that it registers
+ * the widget's own module.
+ */
+static int audioreach_check_amdb_reg(const u8 *buf, size_t len, u32 module_id)
+{
+	const struct amdb_module_registration *reg = (const void *)buf;
+	size_t off = sizeof(*reg);
+	bool own = false;
+	u32 i;
+
+	if (len < sizeof(*reg) ||
+	    len > AR_INBAND_PKT_MAX_SIZE - GPR_HDR_SIZE - APM_CMD_HDR_SIZE)
+		return -EINVAL;
+
+	if (!reg->num_modules || reg->struct_version != AMDB_MODULE_REG_STRUCT_V1)
+		return -EINVAL;
+
+	for (i = 0; i < reg->num_modules; i++) {
+		const struct amdb_module_reg_info *info = (const void *)(buf + off);
+		size_t rec;
+
+		if (len - off < sizeof(*info))
+			return -EINVAL;
+
+		if (info->interface_type != AMDB_INTERFACE_TYPE_CAPI ||
+		    info->interface_version != AMDB_INTERFACE_VERSION_CAPI_V3 ||
+		    !info->file_name_len || !info->tag_len)
+			return -EINVAL;
+
+		rec = sizeof(*info) + info->file_name_len + info->tag_len;
+		if (rec > len - off)
+			return -EINVAL;
+
+		if (info->module_id == module_id)
+			own = true;
+
+		off += min(ALIGN(rec, 4), len - off);
+	}
+
+	return own ? 0 : -ENOENT;
+}
+
+/*
+ * Register the module's dynamically loaded implementation with the DSP's AMDB
+ * before any graph holding it opens. The AMDB loads the file at the first
+ * graph open that names the module, not now. Registration is not undone at
+ * unload; after a DSP restart the topology is loaded again and registers anew.
+ */
+static int audioreach_register_dynamic_module(struct q6apm *apm, struct audioreach_module *mod,
+					      const struct snd_soc_dapm_widget *w,
+					      const struct snd_soc_tplg_private *private)
+{
+	struct audioreach_module_priv_data *reg;
+	size_t len;
+	int ret;
+
+	reg = audioreach_get_module_priv_data(private, SND_SOC_AR_TPLG_AMDB_REG_TYPE);
+	if (IS_ERR_OR_NULL(reg))
+		return PTR_ERR_OR_ZERO(reg);
+
+	len = le32_to_cpu(reg->size) - sizeof(*reg);
+	ret = audioreach_check_amdb_reg((const u8 *)reg->data, len, mod->module_id);
+	if (ret) {
+		dev_err(apm->dev, "%s: AMDB registration data invalid for module 0x%08x (%d)\n",
+			w->name, mod->module_id, ret);
+		goto out;
+	}
+
+	ret = q6apm_amdb_register_modules(apm, reg->data, len);
+	if (ret) {
+		dev_err(apm->dev, "%s: AMDB registration of module 0x%08x failed (%d)\n",
+			w->name, mod->module_id, ret);
+		goto out;
+	}
+
+	dev_info(apm->dev, "%s: module 0x%08x registered with the AMDB\n",
+		 w->name, mod->module_id);
+out:
+	kfree(reg);
+	return ret;
+}
+
+#define AR_MAX_CTRL_LINK_INTENTS	4
+
+/*
+ * Add the control link a tuple array describes to its graph. Both modules of a
+ * link often declare it and the DSP rejects a duplicate, so it is kept once.
+ */
+static int audioreach_tplg_add_control_link(struct audioreach_graph_info *info,
+					    const struct snd_soc_tplg_vendor_array *array)
+{
+	struct audioreach_control_link link = { }, *links;
+	u32 intents[AR_MAX_CTRL_LINK_INTENTS];
+	u32 i, n = le32_to_cpu(array->num_elems);
+	u32 *ids;
+
+	for (i = 0; i < n; i++) {
+		u32 value = le32_to_cpu(array->value[i].value);
+
+		switch (le32_to_cpu(array->value[i].token)) {
+		case AR_TKN_U32_CONTROL_LINK_PEER1_MOD_IID:
+			link.peer1_instance_id = value;
+			break;
+		case AR_TKN_U32_CONTROL_LINK_PEER1_MOD_PORT_ID:
+			link.peer1_port_id = value;
+			break;
+		case AR_TKN_U32_CONTROL_LINK_PEER2_MOD_IID:
+			link.peer2_instance_id = value;
+			break;
+		case AR_TKN_U32_CONTROL_LINK_PEER2_MOD_PORT_ID:
+			link.peer2_port_id = value;
+			break;
+		case AR_TKN_U32_CONTROL_LINK_INTENT0 ... AR_TKN_U32_CONTROL_LINK_INTENT3:
+			if (value && link.num_intents < ARRAY_SIZE(intents))
+				intents[link.num_intents++] = value;
+			break;
+		default:
+			break;
+		}
+	}
+
+	if (!link.peer1_instance_id || !link.peer1_port_id ||
+	    !link.peer2_instance_id || !link.peer2_port_id || !link.num_intents)
+		return -EINVAL;
+
+	for (i = 0; i < info->num_control_links; i++) {
+		const struct audioreach_control_link *l = &info->control_links[i];
+
+		if ((l->peer1_instance_id == link.peer1_instance_id &&
+		     l->peer2_instance_id == link.peer2_instance_id) ||
+		    (l->peer1_instance_id == link.peer2_instance_id &&
+		     l->peer2_instance_id == link.peer1_instance_id))
+			return 0;
+	}
+
+	ids = kmemdup_array(intents, link.num_intents, sizeof(*intents), GFP_KERNEL);
+	if (!ids)
+		return -ENOMEM;
+
+	links = krealloc_array((void *)info->control_links, info->num_control_links + 1,
+			       sizeof(*links), GFP_KERNEL);
+	if (!links) {
+		kfree(ids);
+		return -ENOMEM;
+	}
+
+	link.intents = ids;
+	links[info->num_control_links++] = link;
+	info->control_links = links;
+
+	return 0;
+}
+
+static void audioreach_tplg_free_control_links(struct audioreach_graph_info *info)
+{
+	u32 i;
+
+	for (i = 0; i < info->num_control_links; i++)
+		kfree(info->control_links[i].intents);
+	kfree(info->control_links);
+	info->control_links = NULL;
+	info->num_control_links = 0;
+}
+
+/* The control links of a module widget: word tuple arrays with a link ID */
+static int audioreach_parse_control_links(struct q6apm *apm, struct audioreach_sub_graph *sg,
+					  const struct snd_soc_tplg_private *private)
+{
+	u32 sz = 0, priv_size = le32_to_cpu(private->size);
+	int ret;
+
+	while (priv_size - sz >= sizeof(struct snd_soc_tplg_vendor_array)) {
+		const struct snd_soc_tplg_vendor_array *array;
+		u32 size, n, i;
+
+		array = (const void *)((const u8 *)private->array + sz);
+		size = le32_to_cpu(array->size);
+		if (!size || size > priv_size - sz)
+			break;
+		sz += size;
+
+		if (le32_to_cpu(array->type) != SND_SOC_TPLG_TUPLE_TYPE_WORD)
+			continue;
+
+		n = le32_to_cpu(array->num_elems);
+		if (struct_size(array, value, n) > size)
+			return -EINVAL;
+
+		for (i = 0; i < n; i++)
+			if (le32_to_cpu(array->value[i].token) == AR_TKN_U32_CONTROL_LINK_IID)
+				break;
+		if (i == n)
+			continue;
+
+		if (!sg->info) {
+			dev_err(apm->dev, "sub-graph 0x%x: control link outside a graph\n",
+				sg->sub_graph_id);
+			return -EINVAL;
+		}
+
+		ret = audioreach_tplg_add_control_link(sg->info, array);
+		if (ret) {
+			dev_err(apm->dev, "sub-graph 0x%x: invalid control link (%d)\n",
+				sg->sub_graph_id, ret);
+			return ret;
+		}
+	}
+
+	return 0;
 }
 
 static struct audioreach_sub_graph *audioreach_parse_sg_tokens(struct q6apm *apm,
@@ -450,6 +676,7 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
 	uint32_t dst_mod_inst_id[AR_MAX_MOD_LINKS] = { 0, };
 	uint32_t dst_mod_ip_port_id[AR_MAX_MOD_LINKS] = { 0, };
 	uint32_t src_mod_inst_id = 0;
+	u32 bits_per_sample = 0, q_factor = 0;
 
 	int module_id = 0, instance_id = 0, tkn_count = 0;
 	const struct snd_soc_tplg_vendor_value_elem *mod_elem;
@@ -563,6 +790,12 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
 		case AR_TKN_U32_MODULE_DST_IN_PORT_ID7:
 			dst_mod_ip_port_id[7] = le32_to_cpu(mod_elem->value);
 			break;
+		case AR_TKN_U32_MODULE_FMT_BITS_PER_SAMPLE:
+			bits_per_sample = le32_to_cpu(mod_elem->value);
+			break;
+		case AR_TKN_U32_MODULE_FMT_Q_FACTOR:
+			q_factor = le32_to_cpu(mod_elem->value);
+			break;
 		default:
 			break;
 
@@ -578,6 +811,8 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
 		mod->max_ip_port = max_ip_port;
 		mod->max_op_port = max_op_port;
 		mod->src_mod_inst_id = src_mod_inst_id;
+		mod->bits_per_sample = bits_per_sample;
+		mod->q_factor = q_factor;
 		for (pn = 0; pn < AR_MAX_MOD_LINKS; pn++) {
 			if (src_mod_op_port_id[pn] && dst_mod_inst_id[pn] &&
 			    dst_mod_ip_port_id[pn]) {
@@ -602,10 +837,15 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 	struct audioreach_sub_graph *sg;
 	struct audioreach_module *mod;
 	struct snd_soc_dobj *dobj;
+	int ret;
 
 	sg = audioreach_parse_sg_tokens(apm, &tplg_w->priv);
 	if (IS_ERR(sg))
 		return PTR_ERR(sg);
+
+	ret = audioreach_parse_control_links(apm, sg, &tplg_w->priv);
+	if (ret)
+		return ret;
 
 	cont = audioreach_parse_cont_tokens(apm, sg, &tplg_w->priv);
 	if (IS_ERR(cont))
@@ -615,13 +855,33 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
 	if (IS_ERR_OR_NULL(mod))
 		return mod ? PTR_ERR(mod) : -ENODEV;
 
-	mod->data = audioreach_get_module_priv_data(&tplg_w->priv);
+	mod->data = audioreach_get_module_priv_data(&tplg_w->priv,
+						    SND_SOC_AR_TPLG_MODULE_CFG_TYPE);
 	if (IS_ERR(mod->data)) {
 		int rc = PTR_ERR(mod->data);
 
 		mod->data = NULL;
 		return rc;
 	}
+
+	if (mod->data) {
+		ret = audioreach_check_param_list(mod->data->data,
+						  le32_to_cpu(mod->data->size) - sizeof(*mod->data),
+						  mod->instance_id);
+		if (ret < 0) {
+			dev_err(component->dev,
+				"%s: configuration is not a parameter list of instance 0x%x (%d)\n",
+				w->name, mod->instance_id, ret);
+			kfree(mod->data);
+			mod->data = NULL;
+			return ret;
+		}
+	}
+
+	/* An unregistered dynamic module would fail its graph's open in the DSP */
+	ret = audioreach_register_dynamic_module(apm, mod, w, &tplg_w->priv);
+	if (ret)
+		mod->tplg_error = ret;
 
 	dobj = &w->dobj;
 	dobj->private = mod;
@@ -836,6 +1096,9 @@ static int audioreach_widget_audio_if_module_load(struct audioreach_module *mod,
 			break;
 		case AR_TKN_U32_MODULE_ACTIVE_LANE_MASK:
 			mod->active_lane_mask = val;
+			break;
+		case AR_TKN_U32_MODULE_HW_INTF_CLK_ATTRI:
+			mod->hw_intf_clk_attri = val;
 			break;
 		case AR_TKN_U32_MODULE_FRAME_SYNC_RATE:
 			mod->frame_sync_rate = val;
@@ -1092,6 +1355,7 @@ static int audioreach_widget_unload(struct snd_soc_component *scomp,
 
 	list_del(&mod->node);
 	kfree(mod->data);
+	kfree(mod->kept);
 	kfree(mod);
 	/* Graph Info has N sub-graphs, sub-graph has N containers, Container has N Modules */
 	if (list_empty(&cont->modules_list)) { /* if no modules in the container then remove it */
@@ -1112,6 +1376,7 @@ static int audioreach_widget_unload(struct snd_soc_component *scomp,
 			/* Check if there are no more sub-graphs left then remove graph info */
 			if (list_empty(&info->sg_list)) {
 				idr_remove(&apm->graph_info_idr, info->id);
+				audioreach_tplg_free_control_links(info);
 				kfree(info);
 			}
 		}
@@ -1236,7 +1501,9 @@ static void audioreach_connect_sub_graphs(struct q6apm *apm,
 		info->dst_mod_inst_id = m2->module_instance_id;
 		info->dst_mod_ip_port_id = 2;
 
-	} else {
+	} else if (info->src_mod_inst_id == m1->module_instance_id &&
+		   info->dst_mod_inst_id == m2->module_instance_id) {
+		/* only drop the link this control made, not another FE's */
 		info->src_mod_inst_id = 0;
 		info->src_mod_op_port_id = 0;
 		info->dst_mod_inst_id = 0;
@@ -1359,6 +1626,148 @@ static int audioreach_control_load_mix(struct snd_soc_component *scomp,
 	return 0;
 }
 
+/*
+ * Module parameter control, SND_SOC_AR_TPLG_MODULE_PARAM_CTL (the TLV container
+ * is described with the ID): set or query the parameters of one module
+ * instance. A query needs a graph holding the module to be open. What is set
+ * is sent at once if such a graph is open, and kept for every graph that
+ * opens with the module later, after the topology's configuration; with no
+ * graph open it is only kept. A set the DSP refuses is not kept.
+ */
+static int audioreach_module_param_put(struct snd_kcontrol *kcontrol,
+				       const unsigned int __user *bytes, unsigned int size)
+{
+	struct soc_bytes_ext *sbe = (struct soc_bytes_ext *)kcontrol->private_value;
+	struct snd_ar_control *scontrol = sbe->dobj.private;
+	struct q6apm *apm = dev_get_drvdata(scontrol->scomp->dev);
+	const size_t max = AR_INBAND_PKT_MAX_SIZE - GPR_HDR_SIZE - APM_CMD_HDR_SIZE;
+	void *params, *rsp = NULL;
+	struct snd_ctl_tlv tlv;
+	size_t rsp_cap = 0;
+	int ret;
+
+	if (size < sizeof(tlv))
+		return -EINVAL;
+	if (copy_from_user(&tlv, bytes, sizeof(tlv)))
+		return -EFAULT;
+	if (tlv.numid != APM_CMD_SET_CFG && tlv.numid != APM_CMD_GET_CFG)
+		return -EINVAL;
+	if (tlv.length > size - sizeof(tlv) || tlv.length > max)
+		return -EINVAL;
+
+	params = memdup_user((const u8 __user *)bytes + sizeof(tlv), tlv.length);
+	if (IS_ERR(params))
+		return PTR_ERR(params);
+
+	ret = audioreach_check_param_list(params, tlv.length, scontrol->module_instance_id);
+	if (ret < 0)
+		goto out;
+
+	if (tlv.numid == APM_CMD_SET_CFG) {
+		struct audioreach_kept_params *old;
+
+		mutex_lock(&scontrol->param_lock);
+		old = q6apm_module_keep_params(apm, scontrol->module_instance_id, params,
+					       tlv.length);
+		if (IS_ERR(old)) {
+			ret = PTR_ERR(old);
+		} else {
+			ret = q6apm_module_params(apm, scontrol->module_instance_id, tlv.numid,
+						  params, tlv.length, NULL, 0);
+			/* No graph holding the module is open: the next one sends it. */
+			if (ret == -ENODEV)
+				ret = 0;
+			if (ret < 0)
+				q6apm_module_restore_params(apm, scontrol->module_instance_id, old);
+			else
+				kfree(old);
+		}
+		mutex_unlock(&scontrol->param_lock);
+		goto out;
+	}
+
+	if (tlv.numid == APM_CMD_GET_CFG) {
+		rsp_cap = sizeof(u32) + tlv.length;
+		rsp = kzalloc(rsp_cap, GFP_KERNEL);
+		if (!rsp) {
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
+
+	ret = q6apm_module_params(apm, scontrol->module_instance_id, tlv.numid, params,
+				  tlv.length, rsp, rsp_cap);
+	if (ret >= 0 && rsp) {
+		mutex_lock(&scontrol->param_lock);
+		kfree(scontrol->param_rsp);
+		scontrol->param_rsp = rsp;
+		scontrol->param_rsp_len = ret;
+		mutex_unlock(&scontrol->param_lock);
+		rsp = NULL;
+	}
+out:
+	kfree(rsp);
+	kfree(params);
+	return ret < 0 ? ret : 0;
+}
+
+static int audioreach_module_param_get(struct snd_kcontrol *kcontrol,
+				       unsigned int __user *bytes, unsigned int size)
+{
+	struct soc_bytes_ext *sbe = (struct soc_bytes_ext *)kcontrol->private_value;
+	struct snd_ar_control *scontrol = sbe->dobj.private;
+	struct snd_ctl_tlv tlv = { };
+	int ret = 0;
+
+	mutex_lock(&scontrol->param_lock);
+	if (scontrol->param_rsp) {
+		tlv.numid = APM_CMD_RSP_GET_CFG;
+		tlv.length = scontrol->param_rsp_len;
+	}
+
+	if (size < sizeof(tlv) + tlv.length)
+		ret = -ENOSPC;
+	else if (copy_to_user(bytes, &tlv, sizeof(tlv)) ||
+		 (tlv.length &&
+		  copy_to_user((u8 __user *)bytes + sizeof(tlv), scontrol->param_rsp, tlv.length)))
+		ret = -EFAULT;
+	mutex_unlock(&scontrol->param_lock);
+
+	return ret;
+}
+
+static int audioreach_control_load_module_param(struct snd_soc_component *scomp,
+						struct snd_ar_control *scontrol,
+						const struct snd_soc_tplg_ctl_hdr *hdr)
+{
+	const struct snd_soc_tplg_vendor_array *c_array;
+	const struct snd_soc_tplg_bytes_control *be;
+	u32 i, n;
+
+	if (le32_to_cpu(hdr->type) != SND_SOC_TPLG_TYPE_BYTES)
+		return -EINVAL;
+
+	be = container_of_const(hdr, struct snd_soc_tplg_bytes_control, hdr);
+	c_array = audioreach_get_module_array(&be->priv);
+	if (!c_array)
+		return -EINVAL;
+
+	n = le32_to_cpu(c_array->num_elems);
+	if (le32_to_cpu(c_array->size) < struct_size(c_array, value, n))
+		return -EINVAL;
+
+	for (i = 0; i < n; i++)
+		if (le32_to_cpu(c_array->value[i].token) == AR_TKN_U32_MODULE_INSTANCE_ID)
+			scontrol->module_instance_id = le32_to_cpu(c_array->value[i].value);
+
+	if (!scontrol->module_instance_id)
+		return -EINVAL;
+
+	mutex_init(&scontrol->param_lock);
+
+	return 0;
+}
+
 static int audioreach_control_load(struct snd_soc_component *scomp, int index,
 				   struct snd_kcontrol_new *kc,
 				   struct snd_soc_tplg_ctl_hdr *hdr)
@@ -1384,6 +1793,16 @@ static int audioreach_control_load(struct snd_soc_component *scomp, int index,
 		sm = (struct soc_mixer_control *)kc->private_value;
 		dobj = &sm->dobj;
 		break;
+	case SND_SOC_AR_TPLG_MODULE_PARAM_CTL:
+		ret = audioreach_control_load_module_param(scomp, scontrol, hdr);
+		if (ret) {
+			dev_err(scomp->dev, "%s: module parameter control without a module instance\n",
+				kc->name);
+			kfree(scontrol);
+			return ret;
+		}
+		dobj = &((struct soc_bytes_ext *)kc->private_value)->dobj;
+		break;
 	default:
 		dev_warn(scomp->dev, "control type not supported %d:%d:%d\n",
 			 hdr->ops.get, hdr->ops.put, hdr->ops.info);
@@ -1400,6 +1819,8 @@ static int audioreach_control_unload(struct snd_soc_component *scomp,
 {
 	struct snd_ar_control *scontrol = dobj->private;
 
+	if (scontrol)
+		kfree(scontrol->param_rsp);
 	kfree(scontrol);
 
 	return 0;
@@ -1412,9 +1833,16 @@ static const struct snd_soc_tplg_kcontrol_ops audioreach_io_ops[] = {
 		audioreach_put_vol_ctrl_audio_mixer, snd_soc_info_volsw},
 };
 
+static const struct snd_soc_tplg_bytes_ext_ops audioreach_bytes_ext_ops[] = {
+	{SND_SOC_AR_TPLG_MODULE_PARAM_CTL, audioreach_module_param_get,
+		audioreach_module_param_put},
+};
+
 static const struct snd_soc_tplg_ops audioreach_tplg_ops = {
 	.io_ops = audioreach_io_ops,
 	.io_ops_count = ARRAY_SIZE(audioreach_io_ops),
+	.bytes_ext_ops = audioreach_bytes_ext_ops,
+	.bytes_ext_ops_count = ARRAY_SIZE(audioreach_bytes_ext_ops),
 
 	.control_load	= audioreach_control_load,
 	.control_unload	= audioreach_control_unload,

@@ -327,10 +327,16 @@ static const struct snd_kcontrol_new dsp_rx2_mux =
 	SOC_DAPM_ENUM("DSPRX2 SRC", cs35l41_dsprx2_enum);
 
 static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
+	SOC_SINGLE("ASPTX1 Diagnostic Switch", CS35L41_SP_ENABLES,
+		   CS35L41_ASP_TX1_EN_SHIFT, 1, 0),
 	SOC_SINGLE_SX_TLV("Digital PCM Volume", CS35L41_AMP_DIG_VOL_CTRL,
 			  3, 0x4CF, 0x391, dig_vol_tlv),
 	SOC_SINGLE_TLV("Analog PCM Volume", CS35L41_AMP_GAIN_CTRL, 5, 0x14, 0,
 		       amp_gain_tlv),
+	SOC_SINGLE_RANGE("ASPRX1 Slot Position", CS35L41_SP_FRAME_RX_SLOT, 0,
+			 0, 7, 0),
+	SOC_SINGLE_RANGE("ASPRX2 Slot Position", CS35L41_SP_FRAME_RX_SLOT, 8,
+			 0, 7, 0),
 	SOC_ENUM("PCM Soft Ramp", pcm_sft_ramp),
 	SOC_SINGLE("HW Noise Gate Enable", CS35L41_NG_CFG, 8, 63, 0),
 	SOC_SINGLE("HW Noise Gate Delay", CS35L41_NG_CFG, 4, 7, 0),
@@ -752,13 +758,16 @@ static const struct cs35l41_global_fs_config cs35l41_fs_rates[] = {
 	{ 32000,	0x13 },
 };
 
+static int cs35l41_set_pll(struct cs35l41_private *cs35l41, int clksrc,
+			   unsigned int freq);
+
 static int cs35l41_pcm_hw_params(struct snd_pcm_substream *substream,
 				 struct snd_pcm_hw_params *params,
 				 struct snd_soc_dai *dai)
 {
 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(dai->component);
 	unsigned int rate = params_rate(params);
-	u8 asp_wl;
+	u8 asp_width, asp_wl;
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(cs35l41_fs_rates); i++) {
@@ -772,6 +781,7 @@ static int cs35l41_pcm_hw_params(struct snd_pcm_substream *substream,
 	}
 
 	asp_wl = params_width(params);
+	asp_width = params_physical_width(params);
 
 	regmap_update_bits(cs35l41->regmap, CS35L41_GLOBAL_CLK_CTRL,
 			   CS35L41_GLOBAL_FS_MASK,
@@ -780,17 +790,28 @@ static int cs35l41_pcm_hw_params(struct snd_pcm_substream *substream,
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_FORMAT,
 				   CS35L41_ASP_WIDTH_RX_MASK,
-				   asp_wl << CS35L41_ASP_WIDTH_RX_SHIFT);
+				   asp_width << CS35L41_ASP_WIDTH_RX_SHIFT);
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_RX_WL,
 				   CS35L41_ASP_RX_WL_MASK,
 				   asp_wl << CS35L41_ASP_RX_WL_SHIFT);
 	} else {
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_FORMAT,
 				   CS35L41_ASP_WIDTH_TX_MASK,
-				   asp_wl << CS35L41_ASP_WIDTH_TX_SHIFT);
+				   asp_width << CS35L41_ASP_WIDTH_TX_SHIFT);
 		regmap_update_bits(cs35l41->regmap, CS35L41_SP_TX_WL,
 				   CS35L41_ASP_TX_WL_MASK,
 				   asp_wl << CS35L41_ASP_TX_WL_SHIFT);
+	}
+
+	if (cs35l41->pll_source >= 0) {
+		int bclk;
+
+		bclk = snd_soc_tdm_params_to_bclk(params, asp_width,
+						  params_channels(params), 1);
+		if (bclk < 0)
+			return bclk;
+
+		return cs35l41_set_pll(cs35l41, cs35l41->pll_source, bclk);
 	}
 
 	return 0;
@@ -808,34 +829,16 @@ static int cs35l41_get_clk_config(int freq)
 	return -EINVAL;
 }
 
-static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
-					int clk_id, int source,
-					unsigned int freq, int dir)
+static int cs35l41_set_pll(struct cs35l41_private *cs35l41, int clksrc,
+			   unsigned int freq)
 {
-	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
-	int extclk_cfg, clksrc;
-
-	switch (clk_id) {
-	case CS35L41_CLKID_SCLK:
-		clksrc = CS35L41_PLLSRC_SCLK;
-		break;
-	case CS35L41_CLKID_LRCLK:
-		clksrc = CS35L41_PLLSRC_LRCLK;
-		break;
-	case CS35L41_CLKID_MCLK:
-		clksrc = CS35L41_PLLSRC_MCLK;
-		break;
-	default:
-		dev_err(cs35l41->dev, "Invalid CLK Config\n");
-		return -EINVAL;
-	}
+	int extclk_cfg;
 
 	extclk_cfg = cs35l41_get_clk_config(freq);
-
 	if (extclk_cfg < 0) {
 		dev_err(cs35l41->dev, "Invalid CLK Config: %d, freq: %u\n",
 			extclk_cfg, freq);
-		return -EINVAL;
+		return extclk_cfg;
 	}
 
 	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
@@ -857,6 +860,31 @@ static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
 			   1 << CS35L41_PLL_CLK_EN_SHIFT);
 
 	return 0;
+}
+
+static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
+					int clk_id, int source,
+					unsigned int freq, int dir)
+{
+	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+	int clksrc;
+
+	switch (clk_id) {
+	case CS35L41_CLKID_SCLK:
+		clksrc = CS35L41_PLLSRC_SCLK;
+		break;
+	case CS35L41_CLKID_LRCLK:
+		clksrc = CS35L41_PLLSRC_LRCLK;
+		break;
+	case CS35L41_CLKID_MCLK:
+		clksrc = CS35L41_PLLSRC_MCLK;
+		break;
+	default:
+		dev_err(cs35l41->dev, "Invalid CLK Config\n");
+		return -EINVAL;
+	}
+
+	return cs35l41_set_pll(cs35l41, clksrc, freq);
 }
 
 static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
@@ -1199,6 +1227,31 @@ err:
 	return ret;
 }
 
+static int cs35l41_parse_pll_source(struct cs35l41_private *cs35l41)
+{
+	const char *source;
+	int ret;
+
+	cs35l41->pll_source = -1;
+
+	ret = device_property_read_string(cs35l41->dev, "cirrus,pll-source", &source);
+	if (ret)
+		return 0;
+
+	if (!strcmp(source, "sclk"))
+		cs35l41->pll_source = CS35L41_PLLSRC_SCLK;
+	else if (!strcmp(source, "lrclk"))
+		cs35l41->pll_source = CS35L41_PLLSRC_LRCLK;
+	else if (!strcmp(source, "mclk"))
+		cs35l41->pll_source = CS35L41_PLLSRC_MCLK;
+	else {
+		dev_err(cs35l41->dev, "Invalid cirrus,pll-source: %s\n", source);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg)
 {
 	u32 regid, reg_revid, i, mtl_revid, int_status, chipid_match;
@@ -1330,6 +1383,10 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 	}
 
 	ret = cs35l41_get_system_name(cs35l41);
+	if (ret < 0)
+		goto err;
+
+	ret = cs35l41_parse_pll_source(cs35l41);
 	if (ret < 0)
 		goto err;
 

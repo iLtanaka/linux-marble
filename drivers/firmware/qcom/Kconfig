@@ -94,4 +94,15 @@ config QCOM_QSEECOM_UEFISECAPP
 	  Select Y here to provide access to EFI variables on the aforementioned
 	  platforms.
 
+config QCOM_QSEECOM_APP
+	tristate "Qualcomm QSEECOM userspace application and listener bridge"
+	depends on QCOM_QSEECOM
+	help
+	  Exposes /dev/qseecom_app (root-only) for communicating with preloaded
+	  legacy QSEECOM trusted applications (such as keymaster64 on QTEE 5.x)
+	  and servicing QSEECOM listener callbacks (such as RPMB and GPFS).
+
+	  Select Y or M if userspace needs access to preloaded QSEECOM trusted
+	  applications.
+
 endmenu

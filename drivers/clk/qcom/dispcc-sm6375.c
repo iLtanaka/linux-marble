@@ -7,6 +7,7 @@
 #include <linux/clk-provider.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/clock/qcom,sm6375-dispcc.h>
@@ -540,6 +541,35 @@ static struct clk_regmap *disp_cc_sm6375_clocks[] = {
 	[DISP_CC_XO_CLK] = &disp_cc_xo_clk.clkr,
 };
 
+/*
+ * On SM6225 (khaje) the halt bits of the sleep and XO branches never report
+ * "on": registered as critical clocks, they fail the probe. The downstream
+ * khaje driver only switches them on, and so does probe here.
+ */
+static struct clk_regmap *disp_cc_sm6225_clocks[] = {
+	[DISP_CC_MDSS_AHB_CLK] = &disp_cc_mdss_ahb_clk.clkr,
+	[DISP_CC_MDSS_AHB_CLK_SRC] = &disp_cc_mdss_ahb_clk_src.clkr,
+	[DISP_CC_MDSS_BYTE0_CLK] = &disp_cc_mdss_byte0_clk.clkr,
+	[DISP_CC_MDSS_BYTE0_CLK_SRC] = &disp_cc_mdss_byte0_clk_src.clkr,
+	[DISP_CC_MDSS_BYTE0_DIV_CLK_SRC] = &disp_cc_mdss_byte0_div_clk_src.clkr,
+	[DISP_CC_MDSS_BYTE0_INTF_CLK] = &disp_cc_mdss_byte0_intf_clk.clkr,
+	[DISP_CC_MDSS_ESC0_CLK] = &disp_cc_mdss_esc0_clk.clkr,
+	[DISP_CC_MDSS_ESC0_CLK_SRC] = &disp_cc_mdss_esc0_clk_src.clkr,
+	[DISP_CC_MDSS_MDP_CLK] = &disp_cc_mdss_mdp_clk.clkr,
+	[DISP_CC_MDSS_MDP_CLK_SRC] = &disp_cc_mdss_mdp_clk_src.clkr,
+	[DISP_CC_MDSS_MDP_LUT_CLK] = &disp_cc_mdss_mdp_lut_clk.clkr,
+	[DISP_CC_MDSS_NON_GDSC_AHB_CLK] = &disp_cc_mdss_non_gdsc_ahb_clk.clkr,
+	[DISP_CC_MDSS_PCLK0_CLK] = &disp_cc_mdss_pclk0_clk.clkr,
+	[DISP_CC_MDSS_PCLK0_CLK_SRC] = &disp_cc_mdss_pclk0_clk_src.clkr,
+	[DISP_CC_MDSS_ROT_CLK] = &disp_cc_mdss_rot_clk.clkr,
+	[DISP_CC_MDSS_ROT_CLK_SRC] = &disp_cc_mdss_rot_clk_src.clkr,
+	[DISP_CC_MDSS_RSCC_AHB_CLK] = &disp_cc_mdss_rscc_ahb_clk.clkr,
+	[DISP_CC_MDSS_RSCC_VSYNC_CLK] = &disp_cc_mdss_rscc_vsync_clk.clkr,
+	[DISP_CC_MDSS_VSYNC_CLK] = &disp_cc_mdss_vsync_clk.clkr,
+	[DISP_CC_MDSS_VSYNC_CLK_SRC] = &disp_cc_mdss_vsync_clk_src.clkr,
+	[DISP_CC_PLL0] = &disp_cc_pll0.clkr,
+};
+
 static const struct qcom_reset_map disp_cc_sm6375_resets[] = {
 	[DISP_CC_MDSS_CORE_BCR] = { 0x1000 },
 	[DISP_CC_MDSS_RSCC_BCR] = { 0x2000 },
@@ -567,23 +597,41 @@ static const struct qcom_cc_desc disp_cc_sm6375_desc = {
 	.num_gdscs = ARRAY_SIZE(disp_cc_sm6375_gdscs),
 };
 
+static const struct qcom_cc_desc disp_cc_sm6225_desc = {
+	.config = &disp_cc_sm6375_regmap_config,
+	.clks = disp_cc_sm6225_clocks,
+	.num_clks = ARRAY_SIZE(disp_cc_sm6225_clocks),
+	.resets = disp_cc_sm6375_resets,
+	.num_resets = ARRAY_SIZE(disp_cc_sm6375_resets),
+	.gdscs = disp_cc_sm6375_gdscs,
+	.num_gdscs = ARRAY_SIZE(disp_cc_sm6375_gdscs),
+};
+
 static const struct of_device_id disp_cc_sm6375_match_table[] = {
-	{ .compatible = "qcom,sm6375-dispcc" },
+	{ .compatible = "qcom,sm6225-dispcc", .data = &disp_cc_sm6225_desc },
+	{ .compatible = "qcom,sm6375-dispcc", .data = &disp_cc_sm6375_desc },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, disp_cc_sm6375_match_table);
 
 static int disp_cc_sm6375_probe(struct platform_device *pdev)
 {
+	const struct qcom_cc_desc *desc = device_get_match_data(&pdev->dev);
 	struct regmap *regmap;
 
-	regmap = qcom_cc_map(pdev, &disp_cc_sm6375_desc);
+	regmap = qcom_cc_map(pdev, desc);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
 	clk_lucid_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
 
-	return qcom_cc_really_probe(&pdev->dev, &disp_cc_sm6375_desc, regmap);
+	if (desc == &disp_cc_sm6225_desc) {
+		/* DISP_CC_SLEEP_CLK and DISP_CC_XO_CLK */
+		regmap_update_bits(regmap, 0x5004, BIT(0), BIT(0));
+		regmap_update_bits(regmap, 0x5008, BIT(0), BIT(0));
+	}
+
+	return qcom_cc_really_probe(&pdev->dev, desc, regmap);
 }
 
 static struct platform_driver disp_cc_sm6375_driver = {

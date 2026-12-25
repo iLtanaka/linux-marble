@@ -9,7 +9,7 @@
 #include "iris_hfi_gen2_packet.h"
 
 #define UNSPECIFIED_COLOR_FORMAT 5
-#define NUM_SYS_INIT_PACKETS 8
+#define NUM_SYS_INIT_PACKETS 10
 
 #define SYS_INIT_PKT_SIZE (sizeof(struct iris_hfi_header) + \
 	NUM_SYS_INIT_PACKETS * (sizeof(struct iris_hfi_packet) + sizeof(u32)))
@@ -166,6 +166,18 @@ static int iris_hfi_gen2_session_set_property(struct iris_inst *inst, u32 packet
 
 	return iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
 					inst_hfi_gen2->packet->size);
+}
+
+static int iris_hfi_gen2_set_enc_csc(struct iris_inst *inst, u32 plane)
+{
+	u32 src = inst->fmt_src->fmt.pix_mp.colorspace;
+	u32 dst = inst->fmt_dst->fmt.pix_mp.colorspace;
+	u32 csc = src != dst && dst == V4L2_COLORSPACE_REC709;
+
+	return iris_hfi_gen2_session_set_property(inst, HFI_PROP_CSC,
+						  HFI_HOST_FLAGS_NONE,
+						  iris_hfi_gen2_get_port(inst, plane),
+						  HFI_PAYLOAD_U32, &csc, sizeof(csc));
 }
 
 static int iris_hfi_gen2_set_raw_resolution(struct iris_inst *inst, u32 plane)
@@ -674,6 +686,7 @@ static int iris_hfi_gen2_session_set_config_params(struct iris_inst *inst, u32 p
 	int ret;
 
 	static const struct iris_hfi_prop_type_handle prop_type_handle_arr[] = {
+		{HFI_PROP_CSC,                        iris_hfi_gen2_set_enc_csc                },
 		{HFI_PROP_RAW_RESOLUTION,             iris_hfi_gen2_set_raw_resolution         },
 		{HFI_PROP_BITSTREAM_RESOLUTION,       iris_hfi_gen2_set_bitstream_resolution   },
 		{HFI_PROP_CROP_OFFSETS,               iris_hfi_gen2_set_crop_offsets           },
@@ -833,9 +846,16 @@ static int iris_hfi_gen2_session_open(struct iris_inst *inst)
 
 	if (inst->domain == DECODER) {
 		ret = iris_hfi_gen2_session_set_default_header(inst);
-		if (ret)
-			goto fail_free_packet;
+	} else if (inst->core->iris_platform_data->isolated_arp) {
+		/* ARP lives in CP_NON_PIXEL, but the session itself is non-secure. */
+		u32 secure = 0;
+
+		ret = iris_hfi_gen2_session_set_property(inst, HFI_PROP_SECURE,
+							 HFI_HOST_FLAGS_NONE, HFI_PORT_NONE,
+							 HFI_PAYLOAD_U32, &secure, sizeof(secure));
 	}
+	if (ret)
+		goto fail_free_packet;
 
 	return 0;
 
@@ -1195,6 +1215,7 @@ static int iris_hfi_gen2_session_pause(struct iris_inst *inst, u32 plane)
 static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
 {
 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
+	bool no_payload = inst->core->iris_firmware_data->resume_without_payload;
 	u32 payload = HFI_CMD_SETTINGS_CHANGE;
 	/* VPU2 firmware only accepts a bare RESUME after a settings change */
 	bool bare = inst->core->iris_platform_data->no_opb;
@@ -1205,9 +1226,9 @@ static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
 					     HFI_HOST_FLAGS_INTR_REQUIRED),
 					     iris_hfi_gen2_get_port(inst, plane),
 					     inst->session_id,
-					     bare ? HFI_PAYLOAD_NONE : HFI_PAYLOAD_U32,
-					     bare ? NULL : &payload,
-					     bare ? 0 : sizeof(u32));
+					     no_payload ? HFI_PAYLOAD_NONE : HFI_PAYLOAD_U32,
+					     no_payload ? NULL : &payload,
+					     no_payload ? 0 : sizeof(u32));
 
 	return iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
 					inst_hfi_gen2->packet->size);
@@ -1216,6 +1237,7 @@ static int iris_hfi_gen2_session_resume_drc(struct iris_inst *inst, u32 plane)
 static int iris_hfi_gen2_session_resume_drain(struct iris_inst *inst, u32 plane)
 {
 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
+	bool no_payload = inst->core->iris_firmware_data->resume_without_payload;
 	u32 payload = HFI_CMD_DRAIN;
 
 	iris_hfi_gen2_packet_session_command(inst,
@@ -1224,9 +1246,9 @@ static int iris_hfi_gen2_session_resume_drain(struct iris_inst *inst, u32 plane)
 					     HFI_HOST_FLAGS_INTR_REQUIRED),
 					     iris_hfi_gen2_get_port(inst, plane),
 					     inst->session_id,
-					     HFI_PAYLOAD_U32,
-					     &payload,
-					     sizeof(u32));
+					     no_payload ? HFI_PAYLOAD_NONE : HFI_PAYLOAD_U32,
+					     no_payload ? NULL : &payload,
+					     no_payload ? 0 : sizeof(u32));
 
 	return iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
 					inst_hfi_gen2->packet->size);
@@ -1322,8 +1344,7 @@ static void iris_hfi_gen2_get_buffer(u32 domain, struct iris_buffer *buffer,
 	buf->data_size = buffer->data_size;
 	if (buffer->attr & BUF_ATTR_PENDING_RELEASE)
 		buf->flags |= HFI_BUF_HOST_FLAG_RELEASE;
-	/* VPU2 firmware (stock msm_vidc) passes no context bank flags */
-	if (cb_flag)
+	if (!buffer->arp && cb_flag)
 		buf->flags |= HFI_BUF_HOST_FLAGS_CB_NON_SECURE;
 	buf->timestamp = buffer->timestamp;
 }
@@ -1337,7 +1358,8 @@ static int iris_hfi_gen2_session_queue_buffer(struct iris_inst *inst, struct iri
 
 	iris_hfi_gen2_get_buffer(inst->domain, buffer, &hfi_buffer,
 				 !inst->core->iris_platform_data->no_opb);
-	if (buffer->type == BUF_COMV) {
+	if (buffer->type == BUF_COMV &&
+	    !inst->core->iris_firmware_data->no_comv_buffer_count) {
 		ret = iris_hfi_gen2_set_num_comv(inst);
 		if (ret)
 			return ret;

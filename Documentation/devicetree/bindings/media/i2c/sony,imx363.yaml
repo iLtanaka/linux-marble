@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/sony,imx363.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sony IMX363 Sensor
+
+maintainers:
+  - Bronson Mathews <bronsonmathews@gmail.com>
+
+description:
+  The IMX363 sensor is a 4032x3024 image sensor, commonly found as the
+  main rear camera in smartphones.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: sony,imx363
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  clock-frequency:
+    description: Frequency of the input clock in Hz.
+
+  vana-supply:
+    description: Analog (2.8V) power supply.
+
+  vdig-supply:
+    description: Digital core power supply.
+
+  vif-supply:
+    description: Interface (1.8V) power supply.
+
+  reset-gpios:
+    description: Reset GPIO (active high).
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml
+        unevaluatedProperties: false
+
+        properties:
+          data-lanes:
+            minItems: 1
+            maxItems: 4
+
+          link-frequencies: true
+
+        required:
+          - data-lanes
+          - link-frequencies
+
+    required:
+      - endpoint
+
+required:
+  - compatible
+  - reg
+  - vana-supply
+  - vdig-supply
+  - vif-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera@10 {
+            compatible = "sony,imx363";
+            reg = <0x10>;
+
+            reset-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+
+            clocks = <&camcc 0>;
+            clock-frequency = <24000000>;
+
+            vana-supply = <&camera_vana>;
+            vdig-supply = <&camera_vdig>;
+            vif-supply = <&camera_vif>;
+
+            port {
+                imx363_ep: endpoint {
+                    data-lanes = <1 2 3 4>;
+                    link-frequencies = /bits/ 64 <636000000>;
+                    remote-endpoint = <&csiphy0_ep>;
+                };
+            };
+        };
+    };
+...

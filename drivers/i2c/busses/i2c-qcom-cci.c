@@ -9,8 +9,11 @@
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
+#include <linux/rwsem.h>
 
 #define CCI_HW_VERSION				0x0
 #define CCI_RESET_CMD				0x004
@@ -111,6 +114,7 @@ struct cci_master {
 	int status;
 	struct completion irq_complete;
 	struct cci *cci;
+	struct regulator *vbus;
 };
 
 struct cci_data {
@@ -127,6 +131,11 @@ struct cci {
 	const struct cci_data *data;
 	struct clk_bulk_data *clocks;
 	int nclocks;
+	bool serialize_masters;
+	bool master0_ready;
+	struct rw_semaphore transfer_lock;
+	struct completion reset_done;
+	bool local_reset;
 	struct cci_master master[NUM_MASTERS];
 };
 
@@ -141,9 +150,13 @@ static irqreturn_t cci_isr(int irq, void *dev)
 	writel(0x1, cci->base + CCI_IRQ_GLOBAL_CLEAR_CMD);
 
 	if (val & CCI_IRQ_STATUS_0_RST_DONE_ACK) {
-		complete(&cci->master[0].irq_complete);
-		if (cci->master[1].master)
-			complete(&cci->master[1].irq_complete);
+		if (READ_ONCE(cci->local_reset)) {
+			complete(&cci->reset_done);
+		} else {
+			complete(&cci->master[0].irq_complete);
+			if (cci->master[1].master)
+				complete(&cci->master[1].irq_complete);
+		}
 		ret = IRQ_HANDLED;
 	}
 
@@ -225,6 +238,27 @@ static int cci_halt(struct cci *cci, u8 master_num)
 	return 0;
 }
 
+static void cci_init_master(struct cci *cci, unsigned int index)
+{
+	const struct hw_params *hw = &cci->data->params[cci->master[index].mode];
+	u32 val;
+
+	val = hw->thigh << 16 | hw->tlow;
+	writel(val, cci->base + CCI_I2C_Mm_SCL_CTL(index));
+
+	val = hw->tsu_sto << 16 | hw->tsu_sta;
+	writel(val, cci->base + CCI_I2C_Mm_SDA_CTL_0(index));
+
+	val = hw->thd_dat << 16 | hw->thd_sta;
+	writel(val, cci->base + CCI_I2C_Mm_SDA_CTL_1(index));
+
+	val = hw->tbuf;
+	writel(val, cci->base + CCI_I2C_Mm_SDA_CTL_2(index));
+
+	val = hw->scl_stretch_en << 8 | hw->trdhld << 4 | hw->tsp;
+	writel(val, cci->base + CCI_I2C_Mm_MISC_CTL(index));
+}
+
 static void cci_init(struct cci *cci)
 {
 	u32 val = CCI_IRQ_MASK_0_I2C_M0_RD_DONE |
@@ -242,30 +276,9 @@ static void cci_init(struct cci *cci)
 
 	writel(val, cci->base + CCI_IRQ_MASK_0);
 
-	for (i = 0; i < cci->data->num_masters; i++) {
-		int mode = cci->master[i].mode;
-		const struct hw_params *hw;
-
-		if (!cci->master[i].cci)
-			continue;
-
-		hw = &cci->data->params[mode];
-
-		val = hw->thigh << 16 | hw->tlow;
-		writel(val, cci->base + CCI_I2C_Mm_SCL_CTL(i));
-
-		val = hw->tsu_sto << 16 | hw->tsu_sta;
-		writel(val, cci->base + CCI_I2C_Mm_SDA_CTL_0(i));
-
-		val = hw->thd_dat << 16 | hw->thd_sta;
-		writel(val, cci->base + CCI_I2C_Mm_SDA_CTL_1(i));
-
-		val = hw->tbuf;
-		writel(val, cci->base + CCI_I2C_Mm_SDA_CTL_2(i));
-
-		val = hw->scl_stretch_en << 8 | hw->trdhld << 4 | hw->tsp;
-		writel(val, cci->base + CCI_I2C_Mm_MISC_CTL(i));
-	}
+	for (i = 0; i < cci->data->num_masters; i++)
+		if (cci->master[i].cci)
+			cci_init_master(cci, i);
 }
 
 static int cci_reset(struct cci *cci)
@@ -288,6 +301,27 @@ static int cci_reset(struct cci *cci)
 	return 0;
 }
 
+/* The caller holds a runtime PM reference and excludes both masters' transfers. */
+static int cci_reset_master(struct cci *cci, u8 master)
+{
+	u32 mask = master ? CCI_RESET_CMD_M1_MASK : CCI_RESET_CMD_M0_MASK;
+	int ret = 0;
+
+	reinit_completion(&cci->reset_done);
+	WRITE_ONCE(cci->local_reset, true);
+	writel(mask, cci->base + CCI_RESET_CMD);
+	if (!wait_for_completion_timeout(&cci->reset_done, CCI_TIMEOUT)) {
+		dev_err(cci->dev, "master %u reset timed out\n", master);
+		ret = -ETIMEDOUT;
+	} else {
+		cci_init_master(cci, master);
+	}
+	WRITE_ONCE(cci->local_reset, false);
+	if (!master)
+		cci->master0_ready = !ret;
+	return ret;
+}
+
 static int cci_run_queue(struct cci *cci, u8 master, u8 queue)
 {
 	u32 val;
@@ -303,8 +337,12 @@ static int cci_run_queue(struct cci *cci, u8 master, u8 queue)
 					 CCI_TIMEOUT)) {
 		dev_err(cci->dev, "master %d queue %d timeout\n",
 			master, queue);
-		if (cci_reset(cci))
-			return -EIO;
+		/*
+		 * Recover only the failed master when the bus is explicitly
+		 * shared, leaving the peer's queues intact.
+		 */
+		if (!cci->serialize_masters)
+			cci_reset(cci);
 		return -ETIMEDOUT;
 	}
 
@@ -437,6 +475,25 @@ static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 	if (ret < 0)
 		goto err;
 
+	if (cci->serialize_masters) {
+		/*
+		 * CCI0 may already be serving the rear module when M0 first
+		 * runs. Initialize M0 with the bus powered, before queuing its
+		 * first command to either the front sensor or its EEPROM.
+		 */
+		if (!cci_master->master && !cci->master0_ready) {
+			down_write(&cci->transfer_lock);
+			ret = cci_reset_master(cci, 0);
+			if (ret) {
+				up_write(&cci->transfer_lock);
+				goto err;
+			}
+			downgrade_write(&cci->transfer_lock);
+		} else {
+			down_read(&cci->transfer_lock);
+		}
+	}
+
 	for (i = 0; i < num; i++) {
 		ret = cci_xfer_msg(cci, cci_master->master, &msgs[i]);
 		/*
@@ -451,6 +508,18 @@ static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 			break;
 	}
 
+	if (cci->serialize_masters) {
+		up_read(&cci->transfer_lock);
+		if (ret == -ETIMEDOUT) {
+			/* The reset ACK is shared. Leave the peer's queues intact. */
+			down_write(&cci->transfer_lock);
+			cci_reset_master(cci, cci_master->master);
+			up_write(&cci->transfer_lock);
+		} else if (!cci_master->master && ret < 0) {
+			/* IRQ-driven error recovery may also have reset M0. */
+			cci->master0_ready = false;
+		}
+	}
 	if (!ret)
 		ret = num;
 
@@ -480,33 +549,81 @@ static void cci_disable_clocks(struct cci *cci)
 	clk_bulk_disable_unprepare(cci->nclocks, cci->clocks);
 }
 
+/*
+ * The supply of a bus's pull-ups, if it can be switched off. Off, it takes
+ * SDA and SCL low under an idle master, which then hangs on its next
+ * transfer, so it stays on while the controller is in use.
+ */
+static int cci_vbus_enable(struct cci *cci)
+{
+	int i, ret;
+
+	for (i = 0; i < cci->data->num_masters; i++) {
+		if (!cci->master[i].vbus)
+			continue;
+
+		ret = regulator_enable(cci->master[i].vbus);
+		if (ret) {
+			while (--i >= 0)
+				if (cci->master[i].vbus)
+					regulator_disable(cci->master[i].vbus);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+static void cci_vbus_disable(struct cci *cci)
+{
+	int i;
+
+	for (i = 0; i < cci->data->num_masters; i++)
+		if (cci->master[i].vbus)
+			regulator_disable(cci->master[i].vbus);
+}
+
 static int __maybe_unused cci_suspend_runtime(struct device *dev)
 {
 	struct cci *cci = dev_get_drvdata(dev);
 
+	cci->master0_ready = false;
 	cci_disable_clocks(cci);
+	pinctrl_pm_select_sleep_state(dev);
+	cci_vbus_disable(cci);
 	return 0;
 }
 
+/*
+ * The masters may have seen their buses go low while suspended, so they are
+ * reset, as downstream resets the controller whenever it starts using it.
+ */
 static int __maybe_unused cci_resume_runtime(struct device *dev)
 {
 	struct cci *cci = dev_get_drvdata(dev);
 	int ret;
 
-	ret = cci_enable_clocks(cci);
+	ret = cci_vbus_enable(cci);
 	if (ret)
 		return ret;
 
-	/*
-	 * A master can stop starting transfers after a target was powered
-	 * down and up again while the controller ran, and keeps that state
-	 * over a runtime suspend unless the power domain collapsed. Reset
-	 * the controller unconditionally on resume.
-	 */
+	pinctrl_pm_select_default_state(dev);
+
+	ret = cci_enable_clocks(cci);
+	if (ret)
+		goto err_vbus;
+
 	ret = cci_reset(cci);
 	if (ret)
-		cci_disable_clocks(cci);
+		goto err_clocks;
 
+	return 0;
+
+err_clocks:
+	cci_disable_clocks(cci);
+err_vbus:
+	pinctrl_pm_select_sleep_state(dev);
+	cci_vbus_disable(cci);
 	return ret;
 }
 
@@ -532,11 +649,16 @@ static int cci_probe(struct platform_device *pdev)
 	if (!cci)
 		return -ENOMEM;
 
+	init_completion(&cci->reset_done);
+	init_rwsem(&cci->transfer_lock);
 	cci->dev = dev;
 	platform_set_drvdata(pdev, cci);
 	cci->data = device_get_match_data(dev);
 	if (!cci->data)
 		return -ENOENT;
+
+	cci->serialize_masters = of_property_read_bool(dev->of_node,
+						       "qcom,serialize-masters");
 
 	/*
 	 * The reset and its interrupt use master 0's completion whichever
@@ -562,6 +684,16 @@ static int cci_probe(struct platform_device *pdev)
 		}
 
 		master = &cci->master[idx];
+		master->vbus = devm_of_regulator_get_optional(dev, child, "vbus");
+		if (IS_ERR(master->vbus)) {
+			ret = PTR_ERR(master->vbus);
+			if (ret != -ENODEV) {
+				return dev_err_probe(dev, ret,
+						     "%pOF: vbus supply\n", child);
+			}
+			master->vbus = NULL;
+		}
+
 		master->adap.quirks = &cci->data->quirks;
 		master->adap.algo = &cci_algo;
 		master->adap.dev.parent = dev;
@@ -600,9 +732,15 @@ static int cci_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "not enough clocks in DT\n");
 	cci->nclocks = ret;
 
-	ret = cci_enable_clocks(cci);
+	ret = cci_vbus_enable(cci);
 	if (ret < 0)
 		return ret;
+
+	ret = cci_enable_clocks(cci);
+	if (ret < 0) {
+		cci_vbus_disable(cci);
+		return ret;
+	}
 
 	/* Interrupt */
 
@@ -650,6 +788,7 @@ error_i2c:
 	}
 disable_clocks:
 	cci_disable_clocks(cci);
+	cci_vbus_disable(cci);
 
 	return ret;
 }
@@ -659,12 +798,24 @@ static void cci_remove(struct platform_device *pdev)
 	struct cci *cci = platform_get_drvdata(pdev);
 	int i;
 
+	/* Halting needs the clocks */
+	pm_runtime_get_sync(&pdev->dev);
+
 	for (i = 0; i < cci->data->num_masters; i++) {
 		if (cci->master[i].cci) {
 			i2c_del_adapter(&cci->master[i].adap);
 			cci_halt(cci, i);
 		}
 	}
+
+	/* Off before devm's runtime PM teardown marks the device suspended */
+	pm_runtime_disable(&pdev->dev);
+	pm_runtime_put_noidle(&pdev->dev);
+	if (!pm_runtime_status_suspended(&pdev->dev)) {
+		cci_disable_clocks(cci);
+		cci_vbus_disable(cci);
+	}
+	pm_runtime_set_suspended(&pdev->dev);
 }
 
 static const struct cci_data cci_v1_data = {

@@ -27,6 +27,7 @@
  * @xa_local_objects: array of objects exported to QTEE.
  * @xa_last_id: next ID to allocate.
  * @qtee_version: QTEE version.
+ * @single_release: return buffers carry a single release message.
  */
 struct qcomtee {
 	struct tee_device *teedev;
@@ -37,6 +38,7 @@ struct qcomtee {
 	struct xarray xa_local_objects;
 	u32 xa_last_id;
 	u32 qtee_version;
+	bool single_release;
 };
 
 void qcomtee_fetch_async_reqs(struct qcomtee_object_invoke_ctx *oic);

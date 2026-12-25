@@ -1,0 +1,33 @@
+What:		/sys/bus/mipi-dsi/devices/.../ambient
+Date:		December 2026
+Contact:	taygoth <taygoth@gmail.com>
+Description:
+		(RW) Always-on display of the OnePlus AA601 panel. A
+		compositor writes 1 while its lock screen shows the
+		always-on picture and 0 when the phone wakes.
+
+		While it reads 1, blanking the panel keeps it powered in its
+		low power always-on mode, showing the last frame at a level
+		of its own while the host is off, and unblanking it keeps
+		that mode, so the host can wake to draw a new frame. Writing
+		0 leaves the mode at once on a lit panel, or else at the
+		next unblank: a panel blanked and kept powered stays lit
+		until then, so a compositor clears it before lighting the
+		output. A shutdown turns the panel off either way.
+
+What:		/sys/bus/mipi-dsi/devices/.../ambient_brightness
+Date:		December 2026
+Contact:	taygoth <taygoth@gmail.com>
+Description:
+		(RW) The level of the always-on mode: "high" (default) or
+		"low", the panel's two always-on levels. The panel takes a
+		new value at once while the host has it lit in the always-on
+		mode, otherwise when it next enters or stays in that mode.
+
+What:		/sys/bus/mipi-dsi/devices/.../ambient_low_power
+Date:		December 2026
+Contact:	taygoth <taygoth@gmail.com>
+Description:
+		(RW) 1 (default) puts the always-on mode in the panel's ultra
+		low power state, 0 keeps the plain always-on mode. A change
+		applies as for ambient_brightness.

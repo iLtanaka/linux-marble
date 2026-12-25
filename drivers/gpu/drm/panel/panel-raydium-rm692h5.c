@@ -14,6 +14,7 @@
 #include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
 
 #include <drm/display/drm_dsc.h>
@@ -61,9 +62,16 @@ static uint ambient_brightness = 0x0120;
 module_param(ambient_brightness, uint, 0644);
 MODULE_PARM_DESC(ambient_brightness, "Brightness code for a blank into idle mode (stock 0x0120)");
 
-static bool idle_low_rate = true;
+/*
+ * Idle mode scans at the rate the panel runs when it enters. At 60 Hz its
+ * always-on picture flickers faintly, and each new frame written in idle
+ * mode leaves a few torn lines for a moment; at the host's rate (144 Hz)
+ * neither shows, for about 39 mW more. So it keeps the host's rate unless
+ * this is set.
+ */
+static bool idle_low_rate;
 module_param(idle_low_rate, bool, 0644);
-MODULE_PARM_DESC(idle_low_rate, "Drop to the lowest refresh rate (60 Hz) before entering idle mode");
+MODULE_PARM_DESC(idle_low_rate, "Drop to the lowest refresh rate (60 Hz) before entering idle mode (flickers, tears new frames)");
 
 /*
  * The panel takes a while to switch idle mode. Powering the host down in
@@ -90,6 +98,7 @@ struct rm692h5 {
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(rm692h5_supply_names)];
+	struct mutex lock;
 	/* The refresh rate the panel runs; it outlives a retained blank. */
 	const struct rm692h5_rate *rate;
 	/* The rate the host's mode asks, sent as soon as the panel is lit. */
@@ -167,17 +176,24 @@ static int rm692h5_set_ambient(const char *val, const struct kernel_param *kp)
 	if (ret)
 		return ret;
 	WRITE_ONCE(ambient, on);
-	if (on || !ctx || !ctx->enabled || !ctx->idle)
+	if (on || !ctx)
 		return 0;
 
-	dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi };
-	rm692h5_idle_off(&dsi_ctx, ctx->panel.backlight);
-	if (dsi_ctx.accum_err)
-		return dsi_ctx.accum_err;
-	ctx->idle = false;
-	dev_info(&ctx->dsi->dev, "idle mode off on the lit panel%s\n",
-		 rm692h5_follow_rate(ctx, &dsi_ctx) ? ", with the waiting refresh rate" : "");
-	return 0;
+	mutex_lock(&ctx->lock);
+	if (ctx->enabled && ctx->idle) {
+		dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi };
+		rm692h5_idle_off(&dsi_ctx, ctx->panel.backlight);
+		ret = dsi_ctx.accum_err;
+		if (!ret) {
+			ctx->idle = false;
+			dev_info(&ctx->dsi->dev, "idle mode off on the lit panel%s\n",
+				 rm692h5_follow_rate(ctx, &dsi_ctx) ? ", with the waiting refresh rate" : "");
+		}
+	}
+	mutex_unlock(&ctx->lock);
+
+	drm_panel_wake_followers(&ctx->panel);
+	return ret;
 }
 
 static int rm692h5_power_on(struct rm692h5 *ctx)
@@ -700,8 +716,10 @@ static int rm692h5_prepare(struct drm_panel *panel)
 		mipi_dsi_compression_mode_multi(&dsi_ctx, true);
 		ctx->retained = true;
 	}
-	if (!ctx->retained)
+	if (!ctx->retained) {
+		panel->followers_suppressed = false;
 		return rm692h5_cold(ctx, rate);
+	}
 
 	/* Still initialized: only a new refresh rate goes out while not in idle mode. */
 	if (!ctx->idle && rate != ctx->rate) {
@@ -711,10 +729,18 @@ static int rm692h5_prepare(struct drm_panel *panel)
 			ctx->retained = false;
 			gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 			rm692h5_power_off(ctx);
+			panel->followers_suppressed = false;
 			return rm692h5_cold(ctx, rate);
 		}
 		ctx->rate = rate;
 	}
+
+	/*
+	 * Waking while ambient stays set only refreshes the always-on frame:
+	 * keep touch and shoulder triggers in their screen-off state until
+	 * ambient is cleared.
+	 */
+	panel->followers_suppressed = ctx->idle && READ_ONCE(ambient);
 
 	return 0;
 }
@@ -723,9 +749,11 @@ static int rm692h5_enable(struct drm_panel *panel)
 {
 	struct rm692h5 *ctx = to_rm692h5(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-	bool retained = ctx->retained;
+	bool retained;
 	int ret = 0;
 
+	mutex_lock(&ctx->lock);
+	retained = ctx->retained;
 	/*
 	 * No power-mode read here: the controller flags a FIFO error after
 	 * this panel's answer, and the next command can then time out.
@@ -752,10 +780,12 @@ static int rm692h5_enable(struct drm_panel *panel)
 	}
 
 	ctx->enabled = !ret;
+	panel->followers_suppressed = ctx->enabled && ctx->idle && READ_ONCE(ambient);
 	if (!ret && rm692h5_follow_rate(ctx, &dsi_ctx))
 		dev_info(&ctx->dsi->dev, "wake with the waiting refresh rate\n");
 	if (!ret && ctx->dark)
 		schedule_delayed_work(&ctx->light, msecs_to_jiffies(RM692H5_FIRST_FRAME_MS));
+	mutex_unlock(&ctx->lock);
 	dev_info(&ctx->dsi->dev, "wake retained=%d took %lld us result=%d\n",
 		 retained, ktime_us_delta(ktime_get(), ctx->wake), ret);
 	return ret;
@@ -766,11 +796,15 @@ static int rm692h5_disable(struct drm_panel *panel)
 	struct rm692h5 *ctx = to_rm692h5(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
-	ctx->enabled = false;
 	/* A panel that stays initialized must not stay off at brightness 0. */
 	flush_delayed_work(&ctx->light);
-	if (ctx->shutting_down)
+
+	mutex_lock(&ctx->lock);
+	ctx->enabled = false;
+	if (ctx->shutting_down) {
+		mutex_unlock(&ctx->lock);
 		return 0;
+	}
 
 	if (READ_ONCE(ambient)) {
 		u16 level = min_t(uint, ambient_brightness, RM692H5_MAX_BRIGHTNESS);
@@ -796,15 +830,19 @@ static int rm692h5_disable(struct drm_panel *panel)
 				 level,
 				 ctx->rate ? drm_mode_vrefresh(&ctx->rate->mode) : 0,
 				 dsi_ctx.accum_err);
+		mutex_unlock(&ctx->lock);
 		return 0;
 	}
 
-	if (!retain)
+	if (!retain) {
+		mutex_unlock(&ctx->lock);
 		return 0;
+	}
 
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	ctx->retained = !dsi_ctx.accum_err;
+	mutex_unlock(&ctx->lock);
 
 	return 0;
 }
@@ -872,8 +910,10 @@ static int rm692h5_set_refresh(struct drm_panel *panel,
 			rate = &rm692h5_rates[i];
 	if (!rate)
 		return -EINVAL;
+	mutex_lock(&ctx->lock);
 	ctx->want = rate;
 	rm692h5_follow_rate(ctx, &dsi_ctx);
+	mutex_unlock(&ctx->lock);
 	return dsi_ctx.accum_err;
 }
 
@@ -969,6 +1009,7 @@ static int rm692h5_probe(struct mipi_dsi_device *dsi)
 				     "Failed to get reset-gpios\n");
 
 	ctx->dsi = dsi;
+	mutex_init(&ctx->lock);
 	ret = devm_delayed_work_autocancel(dev, &ctx->light, rm692h5_light);
 	if (ret)
 		return ret;

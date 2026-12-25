@@ -99,6 +99,7 @@ struct sc8517 {
 	bool current_change;
 	bool input_suspended;
 	bool stopping;
+	bool suspended;
 };
 
 static int sc8517_read_supply(struct power_supply *psy,
@@ -518,12 +519,29 @@ static void sc8517_monitor(struct work_struct *work)
 	unsigned long sampled = jiffies;
 	bool safe, start = false;
 	u8 limit;
-	int ret;
+	int input_err, ret;
 
 	/* These can wait for GLINK; never hold the PHY response lock here. */
-	ret = sc8517_read_supply(sc->input, POWER_SUPPLY_PROP_ONLINE, &online);
+	input_err = sc8517_read_supply(sc->input, POWER_SUPPLY_PROP_ONLINE, &online);
+	ret = input_err;
 	ret |= sc8517_read_supply(sc->input, POWER_SUPPLY_PROP_USB_TYPE, &type);
 	ret |= sc8517_read_supply(sc->input, POWER_SUPPLY_PROP_VOLTAGE_NOW, &input_uv);
+	if (!online && !READ_ONCE(sc->running)) {
+		mutex_lock(&sc->lock);
+		sc8517_stop(sc);
+		sc->attempts = 0;
+		sc->retry_at = 0;
+		mutex_unlock(&sc->lock);
+		if (sc->input_suspended) {
+			ret = sc8517_suspend_input(sc, false);
+			if (ret)
+				dev_err_ratelimited(sc->dev,
+						    "Cannot restore charger input: %d\n", ret);
+		}
+		if (input_err && !READ_ONCE(sc->stopping) && !READ_ONCE(sc->suspended))
+			schedule_delayed_work(&sc->work, msecs_to_jiffies(SC8517_IDLE_POLL_MS));
+		return;
+	}
 	ret |= sc8517_read_supply(sc->gauge, POWER_SUPPLY_PROP_VOLTAGE_NOW, &voltage);
 	ret |= sc8517_read_supply(sc->gauge, POWER_SUPPLY_PROP_CURRENT_NOW, &current_ua);
 	ret |= sc8517_read_supply(sc->gauge, POWER_SUPPLY_PROP_TEMP, &temp);
@@ -543,7 +561,7 @@ static void sc8517_monitor(struct work_struct *work)
 		sc8517_stop(sc);
 		sc->attempts = 0;
 		sc->retry_at = 0;
-	} else if (!safe || sc->stopping) {
+	} else if (!safe || READ_ONCE(sc->stopping) || READ_ONCE(sc->suspended)) {
 		sc8517_stop(sc);
 	} else if (sc->running) {
 		if (time_after(jiffies, sc->last_rx + msecs_to_jiffies(SC8517_TIMEOUT_MS))) {
@@ -581,7 +599,8 @@ static void sc8517_monitor(struct work_struct *work)
 		if (ret)
 			dev_err_ratelimited(sc->dev, "Cannot restore charger input: %d\n", ret);
 	}
-	if (!sc->stopping) {
+	if (!READ_ONCE(sc->stopping) && !READ_ONCE(sc->suspended) &&
+	    (READ_ONCE(sc->running) || online || input_err)) {
 		unsigned int poll_ms = READ_ONCE(sc->running) ?
 					SC8517_POLL_MS : SC8517_IDLE_POLL_MS;
 
@@ -595,7 +614,7 @@ static int sc8517_supply_changed(struct notifier_block *nb, unsigned long event,
 	struct sc8517 *sc = container_of(nb, struct sc8517, notifier);
 
 	if (event == PSY_EVENT_PROP_CHANGED && data == sc->input &&
-	    !READ_ONCE(sc->stopping))
+	    !READ_ONCE(sc->stopping) && !READ_ONCE(sc->suspended))
 		mod_delayed_work(system_percpu_wq, &sc->work, 0);
 	return NOTIFY_OK;
 }
@@ -739,6 +758,37 @@ static int sc8517_probe(struct i2c_client *client)
 	return 0;
 }
 
+static int sc8517_suspend(struct device *dev)
+{
+	struct sc8517 *sc = dev_get_drvdata(dev);
+
+	WRITE_ONCE(sc->suspended, true);
+	disable_irq(to_i2c_client(dev)->irq);
+	cancel_delayed_work_sync(&sc->work);
+	mutex_lock(&sc->lock);
+	sc8517_stop(sc);
+	mutex_unlock(&sc->lock);
+	if (sc->input_suspended)
+		sc8517_suspend_input(sc, false);
+	return 0;
+}
+
+static int sc8517_resume(struct device *dev)
+{
+	struct sc8517 *sc = dev_get_drvdata(dev);
+
+	mutex_lock(&sc->lock);
+	sc->retry_at = 0;
+	mutex_unlock(&sc->lock);
+	WRITE_ONCE(sc->suspended, false);
+	enable_irq(to_i2c_client(dev)->irq);
+	if (!READ_ONCE(sc->stopping))
+		mod_delayed_work(system_percpu_wq, &sc->work, 0);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(sc8517_pm_ops, sc8517_suspend, sc8517_resume);
+
 static void sc8517_shutdown(struct i2c_client *client)
 {
 	sc8517_cleanup(i2c_get_clientdata(client));
@@ -754,6 +804,7 @@ static struct i2c_driver sc8517_driver = {
 	.driver = {
 		.name = "sc8517-charger",
 		.of_match_table = sc8517_of_match,
+		.pm = pm_sleep_ptr(&sc8517_pm_ops),
 	},
 	.probe = sc8517_probe,
 	.shutdown = sc8517_shutdown,

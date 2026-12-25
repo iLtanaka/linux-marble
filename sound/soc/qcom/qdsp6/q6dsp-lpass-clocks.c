@@ -8,6 +8,7 @@
 #include <linux/device.h>
 #include <linux/platform_device.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/slab.h>
 #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 #include "q6dsp-lpass-clocks.h"
@@ -126,6 +127,55 @@ static struct clk_hw *q6dsp_of_clk_hw_get(struct of_phandle_args *clkspec,
 	return ERR_PTR(-ENOENT);
 }
 
+/*
+ * The clocks are votes in the DSP: they go away when it stops, and its next
+ * start registers new ones. A device that got the old clocks keeps them,
+ * and fw_devlink does not unbind it, as it links the consumers of the DSP's
+ * services to the remote processor, which stays bound. So the devices whose
+ * "clocks" name this controller are unbound before the clocks go and attached
+ * again once the new ones are registered.
+ */
+static void q6dsp_clock_for_each_consumer(struct device *dev,
+					  void (*fn)(struct device *))
+{
+	struct device_node *np;
+
+	for_each_node_with_property(np, "clocks") {
+		struct of_phandle_iterator it;
+		struct platform_device *consumer;
+		bool uses = false;
+		int err;
+
+		of_for_each_phandle(&it, err, np, "clocks", "#clock-cells", 0) {
+			if (it.node == dev->of_node) {
+				of_node_put(it.node);
+				uses = true;
+				break;
+			}
+		}
+		if (!uses)
+			continue;
+
+		consumer = of_find_device_by_node(np);
+		if (!consumer)
+			continue;
+		fn(&consumer->dev);
+		put_device(&consumer->dev);
+	}
+}
+
+static void q6dsp_clock_attach_consumer(struct device *dev)
+{
+	/* One that waits for another supplier defers, and probes later */
+	if (!device_is_bound(dev) && device_attach(dev) < 0)
+		dev_dbg(dev, "probe deferred\n");
+}
+
+static void q6dsp_clock_release_consumers(void *data)
+{
+	q6dsp_clock_for_each_consumer(data, device_release_driver);
+}
+
 int q6dsp_clock_dev_probe(struct platform_device *pdev)
 {
 	struct q6dsp_cc *cc;
@@ -145,6 +195,12 @@ int q6dsp_clock_dev_probe(struct platform_device *pdev)
 	cc->desc = desc;
 	cc->dev = dev;
 	q6dsp_clks = desc->clks;
+
+	/*
+	 * The clk ops look up cc through the driver data, so set it before
+	 * any of the clocks can be prepared.
+	 */
+	dev_set_drvdata(dev, cc);
 
 	for (i = 0; i < desc->num_clks; i++) {
 		unsigned int id = q6dsp_clks[i].clk_id;
@@ -178,7 +234,12 @@ int q6dsp_clock_dev_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	dev_set_drvdata(dev, cc);
+	/* Runs before the provider and the clocks are removed */
+	ret = devm_add_action(dev, q6dsp_clock_release_consumers, dev);
+	if (ret)
+		return ret;
+
+	q6dsp_clock_for_each_consumer(dev, q6dsp_clock_attach_consumer);
 
 	return 0;
 }

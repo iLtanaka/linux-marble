@@ -1,0 +1,1507 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
+/*
+ * Motorola Moto G42 (hawao)
+ *
+ * Hardware data taken from the downstream (LineageOS 4.19) device tree of an
+ * XT2233-2 unit.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/clock/qcom,sm6115-lpasscc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6voice.h>
+#include "sm6225.dtsi"
+#include "pm6125.dtsi"
+
+#include "sm6225-motorola-hawao-memory.dtsi"
+
+/ {
+	model = "Motorola Moto G42";
+	compatible = "motorola,hawao", "qcom,sm6225";
+	chassis-type = "handset";
+
+	chosen {
+		/*
+		 * The display, interconnect and regulator votes of the
+		 * bootloader stay until their drivers take them over.
+		 *
+		 * The firmware's Spectre-v4 call costs ~29000 cycles of EL2:
+		 * the default toggles it on every entry from and exit to EL0,
+		 * which made each syscall, fault and interrupt ~45 times
+		 * dearer. Keep the mitigation on instead, as Android's
+		 * seccomp-confined apps have it.
+		 */
+		bootargs = "console=tty0 loglevel=7 ignore_loglevel swiotlb=2048 clk_ignore_unused pd_ignore_unused regulator_ignore_unused plymouth.ignore-serial-consoles plymouth.prefer-fbcon ssbd=force-on";
+
+		/*
+		 * The bootloader boots the device tree of vendor_boot, whose root
+		 * is "qcom,khaje": its "Best Soc Dtb" matcher only takes a tree
+		 * like the stock khaje one, with the stock qcom,msm-id and
+		 * qcom,board-id. It names the phone in its boot arguments, and
+		 * loads the boot userspace from vendor_boot as the initramfs.
+		 */
+		fdt-handoff {
+			stock-compatible = "qcom,khaje";
+			stock-bootargs = "androidboot.device=hawao";
+			keep-initrd;
+			/* The slot it booted, for whatever updates boot images */
+			keep-bootargs = "androidboot.slot_suffix=";
+
+			bluetooth-address {
+				stock-path = "/chosen";
+				stock-property = "bootargs";
+				stock-key = "androidboot.btmacaddr=";
+				target = <&bluetooth>;
+				target-property = "local-bd-address";
+				reverse-bytes;
+			};
+
+			wifi-address {
+				stock-path = "/chosen";
+				stock-property = "bootargs";
+				stock-key = "wifimacaddr=";
+				target = <&wifi>;
+				target-property = "local-mac-address";
+			};
+		};
+	};
+
+	aliases {
+		mmc0 = &sdhc_2;
+		serial1 = &uart3;
+	};
+
+
+	/* Headphone jack + analog mics, on the RX/TX SoundWire buses */
+	wcd937x: codec {
+		compatible = "qcom,wcd9370-codec";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wcd_reset_n>;
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+		vdd-buck-supply = <&pm6125_l14>;
+		vdd-rxtx-supply = <&pm6125_l9>;
+		vdd-px-supply = <&pm6125_l9>;
+		/* PM6125 has no BoB: the mic bias charge pump runs off the battery */
+		vdd-mic-bias-supply = <&vph_pwr>;
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <2600000>; /* stock */
+		qcom,micbias3-microvolt = <1800000>;
+		/* The WCD9370 has three; the binding asks for four */
+		qcom,micbias4-microvolt = <1800000>;
+		/* Stock's headset button thresholds (bengal.c def_wcd_mbhc_cal) */
+		qcom,mbhc-buttons-vthreshold-microvolt = <88000 138000 237000 500000
+							  500000 500000 500000 500000>;
+		qcom,rx-device = <&wcd937x_rx>;
+		qcom,tx-device = <&wcd937x_tx>;
+		#sound-dai-cells = <1>;
+	};
+
+	sound {
+		compatible = "motorola,hawao-sndcard", "qcom,qrb4210-rb2-sndcard";
+		model = "Motorola-Moto-G42";
+		pinctrl-0 = <&lpi_i2s1_active &lpass_i2s1_egpio>;
+		pinctrl-1 = <&lpi_i2s1_active &lpass_i2s1_egpio>;
+		pinctrl-2 = <&lpi_i2s1_active &lpass_i2s1_tlmm>;
+		pinctrl-names = "default", "mi2s-active", "mi2s-sleep";
+		audio-routing =
+				"AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS3",
+				"IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"IN3_AUX", "AUX_OUT",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT4", "ADC2_OUTPUT";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		/* Voice calls: opened by q6voiced */
+		voice-dai-link {
+			link-name = "VoiceMMode1";
+
+			cpu {
+				sound-dai = <&q6voicedai VOICEMMODE1>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Speaker Playback";
+
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&speaker_amp>, <&earpiece_amp>;
+			};
+		};
+
+		/* Headphone jack: WCD9370 behind the RX macro */
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+
+			cpu {
+				sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd937x 0>, <&swr1 0>, <&rxmacro 0>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd937x 1>, <&swr0 0>, <&txmacro 0>;
+			};
+		};
+
+		speaker-fb-dai-link {
+			link-name = "Speaker Feedback";
+
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_MI2S_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&speaker_amp>;
+			};
+		};
+	};
+
+	/* Motorola ND50, 5000 mAh (stock sm5602-nd50-* battery profiles) */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <5000000>;
+		voltage-max-design-microvolt = <4450000>;
+		voltage-min-design-microvolt = <3400000>;
+		/*
+		 * Stock charges with up to 4 A, and has its thermal daemon
+		 * lower that by the phone's temperature: not more than 1 A
+		 * without one.
+		 */
+		constant-charge-voltage-max-microvolt = <4450000>;
+		constant-charge-current-max-microamp = <1000000>;
+		/* For the charger. 243 mA are full for the policy, see below */
+		charge-term-current-microamp = <120000>;
+		precharge-current-microamp = <180000>;
+	};
+
+	/*
+	 * Stock (moto_regulator_vibrator) switches the motor's supply with
+	 * gpio25 (2.6 V). gpio97 adds 3.0 V only for pulses up to 80 ms;
+	 * the plain 2.6 V supply is what stock uses for longer ones.
+	 */
+	/*
+	 * The flash LED driver sits on camera CCI master 1 (gpio29 SDA,
+	 * gpio30 SCL). The CCI needs the camera clock controller, which
+	 * mainline lacks for this SoC: bit-bang it.
+	 */
+	flash_i2c: i2c-flash {
+		compatible = "i2c-gpio";
+		sda-gpios = <&tlmm 29 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&tlmm 30 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		pinctrl-0 = <&flash_i2c_default>;
+		pinctrl-names = "default";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* OCP81373 (stock also fits an AW36514); ID 0x3a here */
+		led-controller@63 {
+			compatible = "ocs,ocp81373";
+			reg = <0x63>;
+			/* Stock cam_flash_en and cam_flash_torch, raised after VIO */
+			enable-gpios = <&tlmm 85 GPIO_ACTIVE_HIGH>;
+			torch-gpios = <&tlmm 93 GPIO_ACTIVE_HIGH>;
+			/* Stock cam_vio: the camera PMIC's LDO7, also the bus's pull-ups */
+			vio-supply = <&vreg_cam_ldo7>;
+			pinctrl-0 = <&flash_en_default>;
+			pinctrl-names = "default";
+
+			led {
+				function = LED_FUNCTION_TORCH;
+				color = <LED_COLOR_ID_WHITE>;
+				/* ~2.92 mA steps; keep continuous use cool */
+				led-max-microamp = <200000>;
+			};
+		};
+	};
+
+	/* Stock ext-vibrator-ldo: gpio25 enables the motor's LDO, fed by vph */
+	vibrator {
+		compatible = "gpio-vibrator";
+		enable-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+		vcc-supply = <&vph_pwr>;
+		pinctrl-0 = <&vib_en_default>;
+		pinctrl-names = "default";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_up_n>;
+
+		key-volume-up {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&pm6125_gpios 5 GPIO_ACTIVE_LOW>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * What Motorola's bootloader passes for this unit and its kernel puts
+	 * in SMEM for the modem: without it the modem brings up no RF.
+	 */
+	mmi-unit-info {
+		compatible = "motorola,mmi-unit-info";
+		motorola,device = "hawao";
+		motorola,carrier = "reteu";
+		motorola,radio = "EUAPEM";
+		motorola,hwrev = <0xc000>;
+	};
+
+	/* The battery rail, which feeds what has no regulator of its own */
+	vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&tlmm {
+	/* Stock cci0_active and cci0_suspend (bengal-pinctrl.dtsi) */
+	cci0_default: cci0-default-state {
+		pins = "gpio22", "gpio23";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci0_sleep: cci0-sleep-state {
+		pins = "gpio22", "gpio23";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/* Stock cam_sensor_mclk0_active and cam_sensor_rear0_reset_active */
+	cam_main_default: cam-main-default-state {
+		mclk-pins {
+			pins = "gpio20";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio18";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	/* Stock cam_pmic_en_default; the driver holds the pin low */
+	cam_pmic_en_default: cam-pmic-en-default-state {
+		pins = "gpio26";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	flash_i2c_default: flash-i2c-default-state {
+		pins = "gpio29", "gpio30";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	flash_en_default: flash-en-default-state {
+		pins = "gpio85", "gpio93";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	/*
+	 * Bluetooth UART: keep RX pulled up so it doesn't float (noise reads
+	 * as frames) while the WCN3950 is powered down.
+	 */
+	bt_uart_default: bt-uart-default-state {
+		cts-pins {
+			pins = "gpio8";
+			function = "qup3";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+
+		rts-pins {
+			pins = "gpio9";
+			function = "qup3";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		tx-pins {
+			pins = "gpio10";
+			function = "qup3";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rx-pins {
+			pins = "gpio11";
+			function = "qup3";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	bt_uart_sleep: bt-uart-sleep-state {
+		cts-pins {
+			pins = "gpio8";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+
+		rts-pins {
+			pins = "gpio9";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio10";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio11";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	vib_en_default: vib-en-default-state {
+		pins = "gpio25";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	wcd_reset_n: wcd-reset-n-active-state {
+		drive-strength = <0x10>;
+		output-high;
+		pins = "gpio92";
+		function = "gpio";
+	};
+
+
+	/*
+	 * TLMM 100/101 are the physical pads behind LPI gpio8/9 (PRI MI2S
+	 * SD0/SD1). They come up owned by the TLMM. Without the egpio mux the
+	 * LPASS island cannot drive them, so the amps get no data.
+	 */
+	lpass_i2s1_egpio: lpass-i2s1-egpio-state {
+		pins = "gpio100", "gpio101";
+		function = "egpio";
+	};
+
+	lpass_i2s1_tlmm: lpass-i2s1-tlmm-state {
+		pins = "gpio100", "gpio101";
+		function = "gpio";
+		bias-pull-down;
+		output-disable;
+	};
+
+	panel_default: panel-default-state {
+		te-pins {
+			pins = "gpio81";
+			function = "mdp_vsync";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		reset-pins {
+			pins = "gpio82";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		boost-pins {
+			pins = "gpio3";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	charger_int: charger-int-state {
+		pins = "gpio96";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-disable;
+	};
+
+	typec_int: typec-int-state {
+		pins = "gpio84";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-disable;
+	};
+
+	ts_int_active: ts-int-active-state {
+		pins = "gpio80";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	ts_reset_active: ts-reset-active-state {
+		pins = "gpio86";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&gpi_dma0 {
+	status = "okay";
+};
+
+/* Fuel gauge: Silicon Mitus SM5602 at 0x71 (stock: i2c@4a80000) */
+&i2c0 {
+	status = "okay";
+
+	fuel-gauge@71 {
+		compatible = "siliconmitus,sm5602";
+		reg = <0x71>;
+		monitored-battery = <&battery>;
+	};
+};
+
+/*
+ * Charger and SGM7220 Type-C port controller. Motorola fits either an
+ * SGM41542 at 0x3b or a BQ25890 at 0x6a; this phone has the SGM41542, which
+ * is register compatible with the TI BQ25601 and adds BC1.2 detection.
+ */
+&i2c1 {
+	status = "okay";
+
+	/*
+	 * Camera PMIC, stock khaje-hawao-wl2864c.dtsi. Each LDO is held at the
+	 * one voltage stock gives it (khaje-camera-sensor-mot-hawao-overlay):
+	 * LDO1 front vdig, LDO2 main vdig, LDO3 front and macro vana, LDO4 main
+	 * vana, LDO5 main autofocus, LDO6 wide vana, LDO7 every sensor's vio.
+	 * Stock gives vin2 no supply.
+	 */
+	cam_pmic: pmic@29 {
+		compatible = "willsemi,wl2864c";
+		reg = <0x29>;
+		enable-gpios = <&tlmm 26 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_pmic_en_default>;
+		pinctrl-names = "default";
+		vin1-supply = <&pm6125_s6>;
+
+		regulators {
+			vreg_cam_ldo1: ldo1 {
+				regulator-name = "cam_ldo1";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			vreg_cam_ldo2: ldo2 {
+				regulator-name = "cam_ldo2";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1050000>;
+			};
+
+			vreg_cam_ldo3: ldo3 {
+				regulator-name = "cam_ldo3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_ldo4: ldo4 {
+				regulator-name = "cam_ldo4";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_ldo5: ldo5 {
+				regulator-name = "cam_ldo5";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_ldo6: ldo6 {
+				regulator-name = "cam_ldo6";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			vreg_cam_ldo7: ldo7 {
+				regulator-name = "cam_ldo7";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				/*
+				 * Stock waits 1 ms after cam_vio before using the
+				 * EEPROMs (module data power sequence).
+				 */
+				regulator-enable-ramp-delay = <1000>;
+			};
+		};
+	};
+
+	/* Stock "aw882xx_smartpa@34", sound-channel 0 */
+	speaker_amp: audio-codec@34 {
+		compatible = "awinic,aw88261";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		awinic,audio-channel = <0>;
+		firmware-name = "aw882xx_pid_2113_acf.bin";
+		sound-name-prefix = "Speaker";
+		/* Stock names none: the 1.8 V I/O rail, as the codec's */
+		dvdd-supply = <&pm6125_l9>;
+	};
+
+	/* Stock "aw882xx_recv_smartpa@35", sound-channel 1 */
+	earpiece_amp: audio-codec@35 {
+		compatible = "awinic,aw88261";
+		reg = <0x35>;
+		#sound-dai-cells = <0>;
+		awinic,audio-channel = <1>;
+		firmware-name = "aw882xx_pid_2113_acf.bin";
+		sound-name-prefix = "Earpiece";
+		dvdd-supply = <&pm6125_l9>;
+	};
+
+	/* SGM7220: a TUSB320 clone (same "TUSB320" ID registers) */
+	typec: typec@47 {
+		compatible = "ti,tusb320";
+		reg = <0x47>;
+		interrupts-extended = <&tlmm 84 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-0 = <&typec_int>;
+		pinctrl-names = "default";
+		wakeup-source;
+	};
+
+	charger: charger@3b {
+		compatible = "sgmicro,sgm41542";
+		reg = <0x3b>;
+		interrupts-extended = <&tlmm 96 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-0 = <&charger_int>;
+		pinctrl-names = "default";
+		/* Stock "sgm,chg-en-gpio", which it keeps low */
+		ce-gpios = <&tlmm 36 GPIO_ACTIVE_LOW>;
+		/* The most the policy asks for: a 3 A Type-C source */
+		input-current-limit-microamp = <3000000>;
+		power-supplies = <&typec>;
+		input-voltage-limit-microvolt = <4600000>;
+		monitored-battery = <&battery>;
+
+		/*
+		 * Stock values. Up to so many degrees C: charge up to so many
+		 * mV (0: the maximum) with so many mA, above that with so many.
+		 */
+		motorola,mmi-temp-zones = <0 4200 1000 0>,
+					  <10 4250 2500 1000>,
+					  <15 0 2500 2500>,
+					  <45 0 4000 4000>,
+					  <60 4200 4000 0>;
+		motorola,max-fv-mv = <4450>;
+		motorola,max-fcc-ma = <4000>;
+		motorola,chrg-iterm-ma = <243>;
+	};
+};
+
+/* Touchscreen: FocalTech FT3519 on-cell, powered together with the panel */
+&i2c2 {
+	status = "okay";
+
+	touchscreen@38 {
+		compatible = "focaltech,ft3518";
+		reg = <0x38>;
+
+		/* Falling edge, as the stock FocalTech driver requests */
+		interrupt-parent = <&tlmm>;
+		interrupts = <80 IRQ_TYPE_EDGE_FALLING>;
+
+		reset-gpios = <&tlmm 86 GPIO_ACTIVE_LOW>;
+		vcc-supply = <&pm6125_l9>;
+		/* No supply of its own on stock: I/O at the panel's 1.8 V too */
+		iovcc-supply = <&pm6125_l9>;
+
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+		pinctrl-names = "default";
+
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+	};
+};
+/* Stock: the main camera on CSIPHY0, PHY supplies L4A and L18A */
+&camss {
+	vdd-csiphy-0p9-supply = <&pm6125_l4>;
+	vdd-csiphy-1p2-supply = <&pm6125_l18>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			camss_main_in: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_main_out>;
+			};
+		};
+	};
+};
+
+/*
+ * Camera control bus. Master 0 carries the main camera, its EEPROM and
+ * its autofocus (stock cci-master 0). Master 1 (front and wide cameras,
+ * flash LED) stays on the bit-banged flash_i2c for now.
+ */
+&cci {
+	pinctrl-0 = <&cci0_default>;
+	pinctrl-1 = <&cci0_sleep>;
+	pinctrl-names = "default", "sleep";
+	status = "okay";
+};
+
+&cci_i2c0 {
+	/*
+	 * The bus's pull-ups are on the cameras' VIO: SDA and SCL read low
+	 * while LDO7 is off, and the master hung on its next transfer after
+	 * that (1 in 3 times). The controller keeps it on while in use.
+	 */
+	vbus-supply = <&vreg_cam_ldo7>;
+
+	/*
+	 * Main camera, Samsung S5KJN1 (Qtech module). The vendor's module data
+	 * (com.qti.sensormodule.mot_hawao_s5kjn1_qtech.bin): address 0xac
+	 * (8-bit), 16-bit registers, id 0x38e1 at 0x0000, I2C fast mode plus.
+	 * Rails from khaje-camera-sensor-mot-hawao-overlay.dtsi sensor@0. The
+	 * CAMSS top GDSC is the stock sensor's "cam_clk" supply, on with the
+	 * MCLK. Stock lists cam_vaf for the sensor without a supply; the
+	 * autofocus switches LDO5, so there's no afvdd here.
+	 */
+	cam_main: camera@56 {
+		compatible = "samsung,s5kjn1";
+		reg = <0x56>;
+
+		clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+		assigned-clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+		power-domains = <&gcc GCC_CAMSS_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_main_default>;
+		pinctrl-names = "default";
+
+		vddio-supply = <&vreg_cam_ldo7>;
+		vdda-supply = <&vreg_cam_ldo4>;
+		vddd-supply = <&vreg_cam_ldo2>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_main_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <700000000>;
+				remote-endpoint = <&camss_main_in>;
+			};
+		};
+	};
+
+	/*
+	 * The main camera's calibration EEPROM (stock eeprom_main, cam_vio
+	 * only). Module data: 0xa0 (8-bit), 16-bit addresses. Read-only:
+	 * this holds the factory calibration.
+	 */
+	eeprom@50 {
+		compatible = "giantec,gt24p128e", "atmel,24c128";
+		reg = <0x50>;
+		vcc-supply = <&vreg_cam_ldo7>;
+		read-only;
+	};
+};
+
+&cci_i2c1 {
+	/* Its pins are flash_i2c's for now */
+	status = "disabled";
+};
+
+
+&rpm_requests {
+	regulators-0 {
+		compatible = "qcom,rpm-pm6125-regulators";
+
+		/*
+		 * S3/S4 is VDD_CX
+		 * S5 is VDD_MX/WCSS_MX
+		 */
+
+		/*
+		 * Feeds the camera PMIC's LDO1/2. Stock range 400-1419 mV, run at
+		 * its init voltage (khaje-regulator.dtsi); nothing here asks for a
+		 * voltage, so hold it there.
+		 */
+		pm6125_s6: s6 {
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
+		};
+
+		pm6125_s7: s7 {
+			regulator-min-microvolt = <1569000>;
+			regulator-max-microvolt = <2040000>;
+		};
+
+		pm6125_s8: s8 {
+			regulator-min-microvolt = <1060000>;
+			regulator-max-microvolt = <1170000>;
+		};
+
+		pm6125_l1: l1 {
+			regulator-min-microvolt = <950000>;
+			regulator-max-microvolt = <1150000>;
+		};
+
+		/*
+		 * UFS/USB PHYs, CSI PHYs. Stock runs it at 880 mV: its
+		 * init voltage, and what the USB and CSI PHYs ask for.
+		 */
+		pm6125_l4: l4 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <1050000>;
+		};
+
+		pm6125_l5: l5 {
+			regulator-min-microvolt = <1650000>;
+			regulator-max-microvolt = <3050000>;
+			regulator-allow-set-load;
+			regulator-always-on;
+		};
+
+		pm6125_l6: l6 {
+			regulator-min-microvolt = <570000>;
+			regulator-max-microvolt = <650000>;
+		};
+
+		pm6125_l7: l7 {
+			regulator-min-microvolt = <1256000>;
+			regulator-max-microvolt = <1256000>;
+			regulator-always-on;
+		};
+
+		pm6125_l8: l8 {
+			regulator-min-microvolt = <400000>;
+			regulator-max-microvolt = <728000>;
+		};
+
+		/* 1.8V: panel VDDIO, touch, misc IO - keep on (display is live) */
+		pm6125_l9: l9 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		pm6125_l10: l10 {
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <1900000>;
+		};
+
+		pm6125_l11: l11 {
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <1950000>;
+		};
+
+		/* Only the USB PHY's 1.8 V supply: stock's range for it */
+		pm6125_l12: l12 {
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pm6125_l13: l13 {
+			regulator-min-microvolt = <1504000>;
+			regulator-max-microvolt = <2000000>;
+		};
+
+		pm6125_l14: l14 {
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <1900000>;
+		};
+
+		/* Only the USB PHY's 3.3 V supply: stock's range for it */
+		pm6125_l15: l15 {
+			regulator-min-microvolt = <3050000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		pm6125_l16: l16 {
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <1900000>;
+		};
+
+		pm6125_l17: l17 {
+			regulator-min-microvolt = <1220000>;
+			regulator-max-microvolt = <1304000>;
+		};
+
+		/* DSI PHY / UFS 1.2V */
+		pm6125_l18: l18 {
+			regulator-min-microvolt = <1232000>;
+			regulator-max-microvolt = <1232000>;
+		};
+
+		pm6125_l19: l19 {
+			regulator-min-microvolt = <1620000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		pm6125_l20: l20 {
+			regulator-min-microvolt = <1620000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		pm6125_l21: l21 {
+			regulator-min-microvolt = <1600000>;
+			regulator-max-microvolt = <3544000>;
+		};
+
+		/*
+		 * The SD card's supply, at stock's 2.96 V (qcom,vdd-voltage-level):
+		 * with up to 3.3 V the card takes the 3.2-3.3 V window, and the
+		 * I/O supply (l5, at most 3.05 V) is asked for 3.2 V.
+		 */
+		pm6125_l22: l22 {
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-allow-set-load;
+			regulator-always-on;
+		};
+
+		pm6125_l23: l23 {
+			regulator-min-microvolt = <3200000>;
+			regulator-max-microvolt = <3400000>;
+		};
+
+		pm6125_l24: l24 {
+			regulator-min-microvolt = <2700000>;
+			regulator-max-microvolt = <3544000>;
+		};
+	};
+};
+
+&pm6125_gpios {
+	vol_up_n: vol-up-n-state {
+		pins = "gpio5";
+		function = "normal";
+		power-source = <0>;
+		bias-pull-up;
+		input-enable;
+	};
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
+};
+
+&pm6125_rtc {
+	status = "okay";
+};
+
+&sdc2_state_off {
+	cd-pins {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&sdc2_state_on {
+	cd-pins {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+};
+
+&sdhc_2 {
+	pinctrl-0 = <&sdc2_state_on>;
+	pinctrl-1 = <&sdc2_state_off>;
+	pinctrl-names = "default", "sleep";
+
+	cd-gpios = <&tlmm 88 GPIO_ACTIVE_HIGH>;
+
+	vmmc-supply = <&pm6125_l22>;
+	vqmmc-supply = <&pm6125_l5>;
+
+	status = "okay";
+};
+
+&sleep_clk {
+	clock-frequency = <32764>;
+};
+
+&ufs_mem_hc {
+	vcc-supply = <&pm6125_l24>;
+	vcc-max-microamp = <800000>;
+	vccq2-supply = <&pm6125_l11>;
+	vccq2-max-microamp = <800000>;
+	vdd-hba-supply = <&pm6125_l18>;
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&pm6125_l4>;
+	vdda-pll-supply = <&pm6125_l18>;
+	status = "okay";
+};
+
+/*
+ * The SGM7220 Type-C controller has no mainline driver yet, so force
+ * peripheral mode for USB networking / adb-style debugging.
+ */
+&usb {
+	/* The charger tells when USB may start: after the adapter detection */
+	extcon = <&charger>;
+	qcom,select-utmi-as-pipe-clk;
+	status = "okay";
+};
+
+&usb_dwc3 {
+	phys = <&usb_hsphy>;
+	phy-names = "usb2-phy";
+	maximum-speed = "high-speed";
+	dr_mode = "peripheral";
+};
+
+&usb_hsphy {
+	/* Stock vdd (0.88 V), vdda18 and vdda33 */
+	vdda-pll-supply = <&pm6125_l4>;
+	vdda18-supply = <&pm6125_l12>;
+	vdda33-supply = <&pm6125_l15>;
+	status = "okay";
+};
+
+&xo_board {
+	clock-frequency = <19200000>;
+};
+
+/* Display: Visionox VTDR6110C on DSI0, 4 lanes, video mode */
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm6125_l18>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "visionox,vtdr6110";
+		reg = <0>;
+
+		vddio-supply = <&pm6125_l9>;
+		reset-gpios = <&tlmm 82 GPIO_ACTIVE_LOW>;
+		/* stock qcom,5v-boost-gpio: the panel's 5 V boost */
+		enable-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&panel_default>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+};
+
+&adreno_smmu {
+	status = "okay";
+};
+
+&gmu_wrapper {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+
+	zap-shader {
+		firmware-name = "qcom/sm6225/motorola/hawao/a610_zap.mdt";
+	};
+};
+
+&lpass_tlmm {
+	lpi_swr_tx_active: lpi-swr-tx-active-state {
+		clk-pins {
+			pins = "gpio0";
+			function = "swr_tx_clk";
+			bias-disable;
+			drive-strength = <10>;
+			slew-rate = <3>;
+		};
+
+		data-pins {
+			pins = "gpio1", "gpio2";
+			function = "swr_tx_data";
+			bias-bus-hold;
+			drive-strength = <10>;
+			slew-rate = <3>;
+		};
+	};
+
+	lpi_swr_tx_sleep: lpi-swr-tx-sleep-state {
+		clk-pins {
+			pins = "gpio0";
+			function = "swr_tx_clk";
+			bias-pull-down;
+			drive-strength = <10>;
+			input-enable;
+		};
+
+		data-pins {
+			pins = "gpio1", "gpio2";
+			function = "swr_tx_data";
+			bias-bus-hold;
+			drive-strength = <10>;
+			input-enable;
+		};
+	};
+
+	lpi_swr_rx_active: lpi-swr-rx-active-state {
+		clk-pins {
+			pins = "gpio3";
+			function = "swr_rx_clk";
+			bias-disable;
+			drive-strength = <10>;
+			slew-rate = <3>;
+		};
+
+		data-pins {
+			pins = "gpio4", "gpio5";
+			function = "swr_rx_data";
+			bias-bus-hold;
+			drive-strength = <10>;
+			slew-rate = <3>;
+		};
+	};
+
+	lpi_swr_rx_sleep: lpi-swr-rx-sleep-state {
+		clk-pins {
+			pins = "gpio3";
+			function = "swr_rx_clk";
+			bias-pull-down;
+			drive-strength = <10>;
+			input-enable;
+		};
+
+		data-pins {
+			pins = "gpio4", "gpio5";
+			function = "swr_rx_data";
+			bias-bus-hold;
+			drive-strength = <10>;
+			input-enable;
+		};
+	};
+
+	lpi_i2s1_active: lpi-i2s1-active-state {
+		sck-pins {
+			pins = "gpio6";
+			function = "i2s1_clk";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		ws-pins {
+			pins = "gpio7";
+			function = "i2s1_ws";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio8", "gpio9";
+			function = "i2s1_data";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+};
+
+/* Primary MI2S: SD0 to the amps */
+&q6afedai {
+	dai@16 {
+		reg = <PRIMARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+
+	dai@17 {
+		reg = <PRIMARY_MI2S_TX>;
+		qcom,sd-lines = <1>;
+	};
+};
+
+/*
+ * The front ends' only directions: no route ever connects the other one,
+ * which fails to open (PipeWire's pro-audio probe tries every PCM both ways).
+ */
+&q6asmdai {
+	dai@0 {
+		direction = <Q6ASM_DAI_RX>;	/* MultiMedia1: speakers */
+	};
+
+	dai@1 {
+		direction = <Q6ASM_DAI_RX>;	/* MultiMedia2: headphones */
+	};
+
+	dai@2 {
+		direction = <Q6ASM_DAI_TX>;	/* MultiMedia3: mics */
+	};
+};
+
+&remoteproc_adsp {
+	firmware-name = "qcom/sm6225/motorola/hawao/adsp.mdt";
+	status = "okay";
+};
+
+/* Unused so far, but the RPM only shuts XO down once every master slept */
+&remoteproc_cdsp {
+	firmware-name = "qcom/sm6225/motorola/hawao/cdsp.mdt";
+	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm6225/motorola/hawao/modem.mdt";
+	status = "okay";
+};
+
+/* WCN3988, firmware runs on the modem DSP; supplies as in downstream icnss */
+&wifi {
+	vdd-0.8-cx-mx-supply = <&pm6125_l8>;
+	vdd-1.8-xo-supply = <&pm6125_l16>;
+	vdd-1.3-rfa-supply = <&pm6125_l17>;
+	vdd-3.3-ch0-supply = <&pm6125_l23>;
+	/*
+	 * Board data: ath10k/WCN3990/hw1.0/motorola/hawao/board.bin
+	 * (Motorola's bdwlan_hawao_ipa.bin).
+	 */
+	firmware-name = "motorola/hawao";
+	status = "okay";
+};
+
+/*
+ * Bluetooth: the WCN3988 module reports SoC 0x40070130, a WCN3950 (stock
+ * loads cmbtfw13.tlv/cmnv13.bin). Supplies and SW_CTRL (gpio87) as stock.
+ */
+&uart3 {
+	/* RX wakeup and pin states as on the QRB2210 RB1 (same pins) */
+	interrupts-extended = <&intc GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 11 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-0 = <&bt_uart_default>;
+	pinctrl-1 = <&bt_uart_sleep>;
+	pinctrl-names = "default", "sleep";
+	status = "okay";
+
+	bluetooth: bluetooth {
+		compatible = "qcom,wcn3950-bt";
+
+		vddio-supply = <&pm6125_l9>;
+		vddxo-supply = <&pm6125_l16>;
+		vddrf-supply = <&pm6125_l17>;
+		vddch0-supply = <&pm6125_l23>;
+		swctrl-gpios = <&tlmm 87 GPIO_ACTIVE_HIGH>;
+		max-speed = <3200000>;
+		qcom,no-host-sleep;
+	};
+};
+
+/*
+ * IPA, the modem<->AP data path. The modem uses it once it is up; with IPA
+ * left unpowered its first access hangs the whole SoC (silent freeze some
+ * time after the modem boots, then a watchdog reset).
+ */
+&ipa {
+	firmware-name = "qcom/sm6225/motorola/hawao/ipa_fws.mdt";
+	status = "okay";
+};
+
+/* LPASS codec macros and SoundWire masters for the WCD9370 (stock bolero) */
+&soc {
+	rxmacro: codec@a600000 {
+		compatible = "qcom,sm6115-lpass-rx-macro";
+		reg = <0x0 0x0a600000 0x0 0x1000>;
+		#clock-cells = <0>;
+		#sound-dai-cells = <1>;
+		clocks = <&q6afecc LPASS_CLK_ID_RX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_CLK_ID_RX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&vamacro>;
+		clock-names = "mclk", "npl", "dcodec", "fsgen";
+		clock-output-names = "mclk";
+		status = "okay";
+	};
+
+	txmacro: codec@a620000 {
+		compatible = "qcom,sm6115-lpass-tx-macro";
+		reg = <0x0 0x0a620000 0x0 0x1000>;
+		qcom,dmic-sample-rate = <600000>;
+		#clock-cells = <0>;
+		#sound-dai-cells = <1>;
+		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&vamacro>;
+		clock-names = "mclk", "npl", "dcodec", "fsgen";
+		clock-output-names = "mclk";
+
+		/*
+		 * Stock va_swr_clk_data_pinctrl: qcom,chip-wakeup-reg =
+		 * <0x3ca04c>, maskbit 0, set while the TX SoundWire clock
+		 * (swr0) is off. Without it, headphone plugs are missed while
+		 * swr0 is clock-stopped.
+		 */
+		qcom,swr-wakeup-tcsr = <&tcsr_regs 0xa04c 0>;
+		status = "okay";
+	};
+
+	vamacro: codec@a730000 {
+		compatible = "qcom,sm6115-lpass-va-macro";
+		reg = <0x0 0x0a730000 0x0 0x1000>;
+		qcom,dmic-sample-rate = <600000>;
+		#clock-cells = <0>;
+		#sound-dai-cells = <1>;
+		clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "mclk", "dcodec", "npl";
+		clock-output-names = "fsgen";
+		status = "okay";
+	};
+
+	lpass_audiocc: clock-controller@a6a9000 {
+		compatible = "qcom,sm6115-lpassaudiocc";
+		reg = <0x0 0x0a6a9000 0x0 0x1000>;
+		#reset-cells = <1>;
+
+		status = "okay";
+	};
+
+	lpasscc: clock-controller@a7e0000 {
+		compatible = "qcom,sm6115-lpasscc";
+		reg = <0x0 0x0a7e0000 0x0 0x12000>;
+		#reset-cells = <1>;
+
+		status = "okay";
+	};
+
+	swr0: soundwire@a740000 {
+		compatible = "qcom,soundwire-v1.6.0";
+		reg = <0x0 0x0a740000 0x0 0x2000>;
+		interrupts = <GIC_SPI 296 IRQ_TYPE_LEVEL_HIGH>,
+		<GIC_SPI 79 IRQ_TYPE_LEVEL_HIGH>;
+
+		pinctrl-0 = <&lpi_swr_tx_active>;
+		pinctrl-names = "default";
+
+		clocks = <&txmacro>;
+		clock-names = "iface";
+
+		resets = <&lpasscc LPASS_SWR_TX_CONFIG_CGCR>;
+		reset-names = "swr_audio_cgcr";
+
+		label = "VA_TX";
+
+		qcom,din-ports = <3>;
+		qcom,dout-ports = <0>;
+
+		qcom,ports-sinterval-low =
+		/bits/ 8 <0x03 0x03 0x03>;
+		qcom,ports-offset1 =
+		/bits/ 8 <0x01 0x02 0x01>;
+		qcom,ports-offset2 =
+		/bits/ 8 <0x00 0x00 0x00>;
+		qcom,ports-hstart =
+		/bits/ 8 <0xff 0xff 0xff>;
+		qcom,ports-hstop =
+		/bits/ 8 <0xff 0xff 0xff>;
+		qcom,ports-word-length =
+		/bits/ 8 <0xff 0xff 0xff>;
+		qcom,ports-block-pack-mode =
+		/bits/ 8 <0xff 0xff 0xff>;
+		qcom,ports-block-group-count =
+		/bits/ 8 <0xff 0xff 0xff>;
+		qcom,ports-lane-control =
+		/bits/ 8 <0x00 0x00 0x00>;
+
+		#sound-dai-cells = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		wcd937x_tx: codec@0,3 {
+			compatible = "sdw20217010a00";
+			reg = <0 3>;
+
+			/*
+			 * As stock (wcd937x qcom,tx_swr_ch_map): the TX macro
+			 * reads master port 1 as SWR_MIC0-3 and port 2 as
+			 * SWR_MIC4-7, and the mic paths use SWR_MIC0 (ADC1)
+			 * and SWR_MIC4 (ADC2).
+			 * WCD9370 TX Port 1 (ADC1)               <=> SWR Port 1
+			 * WCD9370 TX Port 2 (ADC2, 3)            <=> SWR Port 2
+			 * WCD9370 TX Port 3 (DMIC0,1,2,3 & MBHC) <=> SWR Port 3
+			 * WCD9370 TX Port 4 (DMIC4,5,6,7)        <=> SWR Port 3
+			 */
+			qcom,tx-port-mapping = <1 2 3 3>;
+
+			/*
+			 * Static channel mapping between slave and master tx
+			 * port channels, in the order of slave port channels
+			 * which is adc1, adc2, adc3, mic0, dmic1, mbhc,
+			 * dmic2, dmic3, dmic4, dmic5, dmic6, dmic7.
+			 */
+			qcom,tx-channel-mapping = /bits/ 8
+			<1 1 2 1 2 3 3 4 1 2 3 4>;
+		};
+	};
+
+	swr1: soundwire@a610000 {
+		compatible = "qcom,soundwire-v1.6.0";
+		reg = <0x0 0x0a610000 0x0 0x2000>;
+		interrupts = <GIC_SPI 297 IRQ_TYPE_LEVEL_HIGH>;
+
+		pinctrl-0 = <&lpi_swr_rx_active>;
+		pinctrl-names = "default";
+
+		clocks = <&rxmacro>;
+		clock-names = "iface";
+
+		resets = <&lpass_audiocc LPASS_AUDIO_SWR_RX_CGCR>;
+		reset-names = "swr_audio_cgcr";
+
+		label = "RX";
+
+		qcom,din-ports = <0>;
+		qcom,dout-ports = <5>;
+
+		qcom,ports-sinterval-low =
+		/bits/ 8 <0x03 0x1f 0x1f 0x07 0x00>;
+		qcom,ports-offset1 =
+		/bits/ 8 <0x00 0x00 0x0b 0x01 0x00>;
+		qcom,ports-offset2 =
+		/bits/ 8 <0x00 0x00 0x0b 0x00 0x00>;
+		qcom,ports-hstart =
+		/bits/ 8 <0xff 0x03 0xff 0xff 0xff>;
+		qcom,ports-hstop =
+		/bits/ 8 <0xff 0x06 0xff 0xff 0xff>;
+		qcom,ports-word-length =
+		/bits/ 8 <0x01 0x07 0x04 0xff 0xff>;
+		qcom,ports-block-pack-mode =
+		/bits/ 8 <0xff 0x00 0x01 0xff 0xff>;
+		qcom,ports-block-group-count =
+		/bits/ 8 <0xff 0xff 0xff 0xff 0x00>;
+		qcom,ports-lane-control =
+		/bits/ 8 <0x01 0x00 0x00 0x00 0x00>;
+
+		#sound-dai-cells = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		wcd937x_rx: codec@0,4 {
+			compatible = "sdw20217010a00";
+			reg = <0 4>;
+			qcom,rx-port-mapping = <1 2 3 4 5>;
+			qcom,rx-channel-mapping = /bits/ 8
+			<1 2 1 1 2 1 1 2>;
+		};
+	};
+};

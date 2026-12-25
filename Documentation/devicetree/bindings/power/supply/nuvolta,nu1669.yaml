@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/nuvolta,nu1669.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Nuvolta NU1669 wireless power receiver and transmitter
+
+maintainers:
+  - taygoth <taygoth@gmail.com>
+
+description:
+  The NU1669 is a Qi wireless power receiver with its own firmware. Powered
+  by a transmitter, it negotiates with the pad and feeds its output to the
+  charger. A power-good line goes high while it does; an enable line puts the
+  receiver to sleep and a force power-down line cuts its input. From a supply
+  the board switches on for it, the chip also transmits power through its
+  coil to another device.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: nuvolta,nu1669
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: Event line, falling edge.
+
+  pg-gpios:
+    maxItems: 1
+    description: Power good, high while the receiver feeds the charger.
+
+  enable-gpios:
+    maxItems: 1
+    description: Receiver enable; the receiver sleeps while it is inactive.
+
+  force-pd-gpios:
+    maxItems: 1
+    description: Forces the receiver input off while active.
+
+  tx-supply:
+    description:
+      Supply of the coil when the chip transmits power to another device.
+
+required:
+  - compatible
+  - reg
+  - pg-gpios
+  - enable-gpios
+
+dependencies:
+  tx-supply: [ force-pd-gpios ]
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        wireless-charger@36 {
+            compatible = "nuvolta,nu1669";
+            reg = <0x36>;
+            interrupts-extended = <&tlmm 169 IRQ_TYPE_EDGE_FALLING>;
+            pg-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+            enable-gpios = <&pmic_gpios 2 GPIO_ACTIVE_LOW>;
+            force-pd-gpios = <&pmic_gpios 8 GPIO_ACTIVE_HIGH>;
+            tx-supply = <&wls_boost>;
+        };
+    };

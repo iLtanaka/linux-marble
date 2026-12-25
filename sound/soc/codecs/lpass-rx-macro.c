@@ -8,6 +8,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_clock.h>
 #include <linux/pm_runtime.h>
+#include <linux/sort.h>
 #include <linux/clk.h>
 #include <sound/soc.h>
 #include <sound/pcm.h>
@@ -3766,6 +3767,13 @@ static const struct snd_soc_component_driver rx_macro_component_drv = {
 	.num_dapm_routes = ARRAY_SIZE(rx_audio_map),
 };
 
+static int rx_macro_reg_default_cmp(const void *a, const void *b)
+{
+	const struct reg_default *x = a, *y = b;
+
+	return (x->reg > y->reg) - (x->reg < y->reg);
+}
+
 static int rx_macro_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -3852,6 +3860,12 @@ static int rx_macro_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
+	/*
+	 * The common defaults and the version's interleave: regmap wants the
+	 * table sorted, and would otherwise sort a copy of its own and warn.
+	 */
+	sort(reg_defaults, def_count, sizeof(*reg_defaults), rx_macro_reg_default_cmp, NULL);
+
 	struct regmap_config *reg_config __free(kfree) = kmemdup(&rx_regmap_config,
 								 sizeof(*reg_config),
 								 GFP_KERNEL);
@@ -3878,12 +3892,8 @@ static int rx_macro_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = devm_pm_clk_create(dev);
+	ret = lpass_macro_pm_clks_init(dev);
 	if (ret)
-		return ret;
-
-	ret = of_pm_clk_add_clks(dev);
-	if (ret < 0)
 		return ret;
 
 	pm_runtime_set_autosuspend_delay(dev, 100);
@@ -3954,6 +3964,13 @@ static const struct of_device_id rx_macro_dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, rx_macro_dt_match);
 
+static int rx_macro_set_clocks(struct rx_macro *rx, bool enable)
+{
+	struct clk *clks[] = { rx->macro, rx->dcodec, rx->mclk, rx->npl, rx->fsgen };
+
+	return lpass_macro_pm_clks_set(rx->dev, clks, ARRAY_SIZE(clks), enable);
+}
+
 static int rx_macro_runtime_suspend(struct device *dev)
 {
 	struct rx_macro *rx = dev_get_drvdata(dev);
@@ -3961,7 +3978,7 @@ static int rx_macro_runtime_suspend(struct device *dev)
 
 	regcache_cache_only(rx->regmap, true);
 
-	ret = pm_clk_suspend(dev);
+	ret = rx_macro_set_clocks(rx, false);
 	if (ret) {
 		regcache_cache_only(rx->regmap, false);
 		return ret;
@@ -3977,7 +3994,7 @@ static int rx_macro_runtime_resume(struct device *dev)
 	struct rx_macro *rx = dev_get_drvdata(dev);
 	int ret;
 
-	ret = pm_clk_resume(dev);
+	ret = rx_macro_set_clocks(rx, true);
 	if (ret) {
 		regcache_cache_only(rx->regmap, true);
 		regcache_mark_dirty(rx->regmap);
@@ -3989,7 +4006,7 @@ static int rx_macro_runtime_resume(struct device *dev)
 	if (ret) {
 		regcache_cache_only(rx->regmap, true);
 		regcache_mark_dirty(rx->regmap);
-		pm_clk_suspend(dev);
+		rx_macro_set_clocks(rx, false);
 		return ret;
 	}
 
@@ -3997,6 +4014,7 @@ static int rx_macro_runtime_resume(struct device *dev)
 }
 
 static const struct dev_pm_ops rx_macro_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	RUNTIME_PM_OPS(rx_macro_runtime_suspend, rx_macro_runtime_resume, NULL)
 };
 

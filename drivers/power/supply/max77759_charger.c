@@ -86,7 +86,17 @@ struct max77759_charger {
 	int irqs[NUM_IRQS];
 	struct mutex lock; /* protects the state below */
 	enum max77759_chgr_mode mode;
+	bool user_inhibit; /* charge_behaviour: user asked to inhibit charging */
+	bool has_tcpm; /* DT power-supplies points to an available TCPM */
 };
+
+#define MAX77759_CHGR_MODE_BUCK_ON	0x4
+
+static bool chg_mode_is_buck(enum max77759_chgr_mode mode)
+{
+	return mode == MAX77759_CHGR_MODE_CHG_BUCK_ON ||
+	       mode == MAX77759_CHGR_MODE_BUCK_ON;
+}
 
 static inline int unlock_prot_regs(struct max77759_charger *chg, bool unlock)
 {
@@ -124,13 +134,16 @@ static int get_online(struct max77759_charger *chg)
 	guard(mutex)(&chg->lock);
 
 	return (val & MAX77759_CHGR_REG_CHG_DETAILS_02_CHGIN_STS) &&
-		(chg->mode == MAX77759_CHGR_MODE_CHG_BUCK_ON);
+		chg_mode_is_buck(chg->mode);
 }
 
 static int get_status(struct max77759_charger *chg)
 {
 	u32 val;
 	int ret;
+
+	if (chg->user_inhibit)
+		return POWER_SUPPLY_STATUS_NOT_CHARGING;
 
 	ret = regmap_read(chg->regmap, MAX77759_CHGR_REG_CHG_DETAILS_01, &val);
 	if (ret)
@@ -369,6 +382,7 @@ static const enum power_supply_property max77759_charger_props[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 };
 
 static int max77759_charger_get_property(struct power_supply *psy,
@@ -403,6 +417,10 @@ static int max77759_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 		ret = get_input_current_limit(chg);
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		ret = chg->user_inhibit ? POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE
+					: POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		break;
 	default:
 		ret = -EINVAL;
 	}
@@ -411,12 +429,72 @@ static int max77759_charger_get_property(struct power_supply *psy,
 	return ret < 0 ? ret : 0;
 }
 
+static enum max77759_chgr_mode desired_charge_mode(const struct max77759_charger *chg)
+{
+	return chg->user_inhibit ? MAX77759_CHGR_MODE_BUCK_ON
+				 : MAX77759_CHGR_MODE_CHG_BUCK_ON;
+}
+
+static int max77759_charger_inhibit_set(struct max77759_charger *chg, bool inhibit)
+{
+	u32 mode;
+	enum max77759_chgr_mode target;
+	int ret;
+
+	guard(mutex)(&chg->lock);
+
+	ret = regmap_read(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_00, &mode);
+	if (ret)
+		return ret;
+	mode = FIELD_GET(MAX77759_CHGR_REG_CHG_CNFG_00_MODE, mode);
+	target = inhibit ? MAX77759_CHGR_MODE_BUCK_ON
+			 : MAX77759_CHGR_MODE_CHG_BUCK_ON;
+
+	if (!chg_mode_is_buck(mode) || mode == target) {
+		chg->user_inhibit = inhibit;
+		power_supply_changed(chg->psy);
+		return 0;
+	}
+
+	ret = regmap_update_bits(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_00,
+				 MAX77759_CHGR_REG_CHG_CNFG_00_MODE, target);
+	if (!ret) {
+		chg->mode = target;
+		chg->user_inhibit = inhibit;
+	}
+	power_supply_changed(chg->psy);
+	return ret;
+}
+
+static int max77759_charger_set_property(struct power_supply *psy,
+					 enum power_supply_property psp,
+					 const union power_supply_propval *pval)
+{
+	struct max77759_charger *chg = power_supply_get_drvdata(psy);
+
+	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
+		return -EINVAL;
+
+	return max77759_charger_inhibit_set(chg,
+		pval->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE);
+}
+
+static int max77759_charger_property_is_writeable(struct power_supply *psy,
+						  enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
+}
+
 static const struct power_supply_desc max77759_charger_desc = {
 	.name = "max77759-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
 	.properties = max77759_charger_props,
 	.num_properties = ARRAY_SIZE(max77759_charger_props),
 	.get_property = max77759_charger_get_property,
+	.set_property = max77759_charger_set_property,
+	.property_is_writeable = max77759_charger_property_is_writeable,
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 };
 
 static int charger_set_mode(struct max77759_charger *chg,
@@ -430,8 +508,10 @@ static int charger_set_mode(struct max77759_charger *chg,
 		return 0;
 
 	if ((mode == MAX77759_CHGR_MODE_CHG_BUCK_ON ||
+	     mode == MAX77759_CHGR_MODE_BUCK_ON ||
 	     mode == MAX77759_CHGR_MODE_OTG_BOOST_ON) &&
-	    chg->mode != MAX77759_CHGR_MODE_OFF) {
+	    chg->mode != MAX77759_CHGR_MODE_OFF &&
+	    !(chg_mode_is_buck(mode) && chg_mode_is_buck(chg->mode))) {
 		dev_err(chg->dev, "Invalid mode transition from %d to %d\n",
 			chg->mode, mode);
 		return -EINVAL;
@@ -484,9 +564,36 @@ static const struct regulator_desc chgin_otg_reg_desc = {
 	.n_voltages = 1,
 };
 
+static int sync_standalone_charger(struct max77759_charger *chg)
+{
+	u32 val;
+	int ret;
+
+	ret = regmap_read(chg->regmap, MAX77759_CHGR_REG_CHG_DETAILS_00, &val);
+	if (ret)
+		return ret;
+
+	if (FIELD_GET(MAX77759_CHGR_REG_CHG_DETAILS_00_CHGIN_DTLS, val) ==
+	    MAX77759_CHGR_CHGIN_DTLS_VBUS_VALID) {
+		ret = set_input_current_limit(chg, CHGIN_ILIM_USB_DEFAULT_UA);
+		if (ret)
+			return ret;
+
+		return charger_set_mode(chg, desired_charge_mode(chg));
+	}
+
+	if (chg->mode != MAX77759_CHGR_MODE_OTG_BOOST_ON)
+		return charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
+
+	return 0;
+}
+
 static irqreturn_t irq_handler(int irq, void *data)
 {
 	struct max77759_charger *chg = data;
+
+	if (!chg->has_tcpm && !chg->tcpm_psy)
+		sync_standalone_charger(chg);
 
 	power_supply_changed(chg->psy);
 
@@ -638,7 +745,7 @@ static void psy_work_item(struct work_struct *work)
 			goto err;
 		}
 
-		charger_set_mode(chg, MAX77759_CHGR_MODE_CHG_BUCK_ON);
+		charger_set_mode(chg, desired_charge_mode(chg));
 	} else {
 		charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
 	}
@@ -694,10 +801,36 @@ static void max_tcpci_unregister_psy_notifier(void *nb)
 	power_supply_unreg_notifier(nb);
 }
 
+static bool max77759_has_tcpm_supplier(struct device *dev)
+{
+	struct device_node *sup;
+	bool avail;
+
+	sup = of_parse_phandle(dev_of_node(dev), "power-supplies", 0);
+	avail = sup && of_device_is_available(sup);
+	of_node_put(sup);
+	return avail;
+}
+
+static void max77759_charger_leave_charging(void *data)
+{
+	struct max77759_charger *chg = data;
+	u32 val;
+
+	if (regmap_read(chg->regmap, MAX77759_CHGR_REG_CHG_DETAILS_00, &val))
+		return;
+
+	if (FIELD_GET(MAX77759_CHGR_REG_CHG_DETAILS_00_CHGIN_DTLS, val) ==
+	    MAX77759_CHGR_CHGIN_DTLS_VBUS_VALID) {
+		set_input_current_limit(chg, CHGIN_ILIM_USB_DEFAULT_UA);
+		charger_set_mode(chg, MAX77759_CHGR_MODE_CHG_BUCK_ON);
+	}
+}
+
 static int max77759_charger_probe(struct platform_device *pdev)
 {
-	struct regulator_config chgin_otg_reg_cfg;
-	struct power_supply_config psy_cfg;
+	struct regulator_config chgin_otg_reg_cfg = {};
+	struct power_supply_config psy_cfg = {};
 	struct device *dev = &pdev->dev;
 	struct max77759_charger *chg;
 	int ret;
@@ -734,6 +867,20 @@ static int max77759_charger_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "Failed to initialize max77759 charger\n");
+
+	chg->has_tcpm = max77759_has_tcpm_supplier(dev);
+	if (!chg->has_tcpm) {
+		ret = devm_add_action_or_reset(dev,
+					       max77759_charger_leave_charging,
+					       chg);
+		if (ret)
+			return ret;
+
+		ret = sync_standalone_charger(chg);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "Failed to sync standalone charger\n");
+	}
 
 	chgin_otg_reg_cfg.dev = dev;
 	chgin_otg_reg_cfg.driver_data = chg;

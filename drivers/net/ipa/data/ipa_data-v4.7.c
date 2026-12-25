@@ -363,6 +363,21 @@ static const struct ipa_mem_data ipa_mem_data = {
 	.smem_size	= 0x00009000,
 };
 
+/*
+ * SM7250 has the same IPA v4.7 as SM6350, but its modem tables sit one page
+ * higher in IMEM (downstream maps 0x146a9000 for the IPA). The IPA SMEM
+ * item is 0x6800 bytes, the stock barbet tree's qcom,ipa-q6-smem-size. The
+ * driver allocates it before the modem starts; a modem that starts first
+ * allocates 0x9000 bytes itself, and the probe then fails on the size.
+ */
+static const struct ipa_mem_data ipa_mem_data_sm7250 = {
+	.local_count	= ARRAY_SIZE(ipa_mem_local_data),
+	.local		= ipa_mem_local_data,
+	.imem_addr	= 0x146a9000,
+	.imem_size	= 0x00002000,
+	.smem_size	= 0x00006800,
+};
+
 /* Interconnect rates are in 1000 byte/second units */
 static const struct ipa_interconnect_data ipa_interconnect_data[] = {
 	{
@@ -401,5 +416,18 @@ const struct ipa_data ipa_data_v4_7 = {
 	.endpoint_data		= ipa_gsi_endpoint_data,
 	.resource_data		= &ipa_resource_data,
 	.mem_data		= &ipa_mem_data,
+	.power_data		= &ipa_power_data,
+};
+
+/* Configuration data for SM7250, an SoC having IPA v4.7 */
+const struct ipa_data ipa_data_v4_7_sm7250 = {
+	.version		= IPA_VERSION_4_7,
+	.qsb_count		= ARRAY_SIZE(ipa_qsb_data),
+	.qsb_data		= ipa_qsb_data,
+	.modem_route_count	= 8,
+	.endpoint_count		= ARRAY_SIZE(ipa_gsi_endpoint_data),
+	.endpoint_data		= ipa_gsi_endpoint_data,
+	.resource_data		= &ipa_resource_data,
+	.mem_data		= &ipa_mem_data_sm7250,
 	.power_data		= &ipa_power_data,
 };

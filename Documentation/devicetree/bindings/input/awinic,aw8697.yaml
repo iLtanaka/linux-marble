@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/awinic,aw8697.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Awinic AW8697 LRA Haptic IC
+
+maintainers:
+  - Denial OS <dev@denialwm.org>
+
+properties:
+  compatible:
+    const: awinic,aw8697
+
+  reg:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  awinic,motor-protection:
+    type: boolean
+    description:
+      The attached actuator requires the controller's motor protection
+      and automatic shutdown on a fault.
+
+  awinic,boost-microvolt:
+    description:
+      Boost output voltage that drives the LRA, as set by the board's stock
+      configuration.
+    minimum: 6000000
+    maximum: 9875000
+    multipleOf: 125000
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        vibrator@5a {
+            compatible = "awinic,aw8697";
+            reg = <0x5a>;
+            interrupt-parent = <&pio>;
+            interrupts = <60 IRQ_TYPE_EDGE_FALLING>;
+            reset-gpios = <&pio 139 GPIO_ACTIVE_LOW>;
+            awinic,boost-microvolt = <7750000>;
+        };
+    };

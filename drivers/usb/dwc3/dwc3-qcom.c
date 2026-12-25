@@ -374,6 +374,15 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 	return 0;
 }
 
+static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
+
+static void dwc3_qcom_sync_vbus_override(struct dwc3_qcom *qcom)
+{
+	if (qcom->mode == USB_DR_MODE_PERIPHERAL || qcom->dwc.role_sw)
+		dwc3_qcom_vbus_override_enable(qcom,
+					       READ_ONCE(qcom->current_role) == USB_ROLE_DEVICE);
+}
+
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 {
 	int ret;
@@ -393,6 +402,14 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 	if (ret)
 		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
 
+	/*
+	 * Restore QSCRATCH settings that may have been lost while the GDSC was
+	 * off or deferred while the controller was system-suspended.
+	 */
+	if (qcom->ignore_pipe_clk)
+		dwc3_qcom_select_utmi_clk(qcom);
+	dwc3_qcom_sync_vbus_override(qcom);
+
 	/* Clear existing events from PHY related to L2 in/out */
 	for (i = 0; i < qcom->num_ports; i++) {
 		dwc3_qcom_setbits(qcom->qscratch_base,
@@ -411,7 +428,7 @@ static irqreturn_t qcom_dwc3_resume_irq(int irq, void *data)
 	struct dwc3 *dwc = &qcom->dwc;
 
 	/* If pm_suspended then let pm_resume take care of resuming h/w */
-	if (qcom->pm_suspended)
+	if (READ_ONCE(qcom->pm_suspended))
 		return IRQ_HANDLED;
 
 	/*
@@ -563,33 +580,64 @@ static int dwc3_qcom_setup_irq(struct dwc3_qcom *qcom, struct platform_device *p
 	return 0;
 }
 
+static void dwc3_qcom_update_role_pm(struct dwc3_qcom *qcom,
+				     enum usb_role next_role)
+{
+	if (!qcom->role_pm_enabled)
+		return;
+
+	if (next_role == USB_ROLE_DEVICE && !qcom->device_pm_held) {
+		pm_runtime_get_noresume(qcom->dev);
+		qcom->device_pm_held = true;
+	} else if (next_role != USB_ROLE_DEVICE && qcom->device_pm_held) {
+		pm_runtime_put_noidle(qcom->dev);
+		qcom->device_pm_held = false;
+	}
+}
+
 static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_role)
 {
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	int ret;
 
 	guard(mutex)(&qcom->role_lock);
 
 	if (qcom->current_role == next_role)
 		return;
 
-	if (pm_runtime_resume_and_get(qcom->dev)) {
-		dev_dbg(qcom->dev, "Failed to resume device\n");
+	/*
+	 * During system sleep the controller's clocks and interconnects may be
+	 * off even while runtime PM still reports RPM_ACTIVE, and
+	 * device_resume_early() re-enables runtime PM before
+	 * dwc3_qcom_pm_resume() restores them. Remember the role and hold here
+	 * and let resume write QSCRATCH once clocks are back on.
+	 */
+	if (READ_ONCE(qcom->pm_suspended)) {
+		WRITE_ONCE(qcom->current_role, next_role);
+		dwc3_qcom_update_role_pm(qcom, next_role);
+		return;
+	}
+
+	ret = pm_runtime_resume_and_get(qcom->dev);
+	if (ret) {
+		/*
+		 * Runtime PM can be disabled across direct-complete sleep:
+		 * update the role and hold without touching suspended hardware;
+		 * dwc3_qcom_complete() wakes the controller if needed.
+		 */
+		if (ret == -EACCES) {
+			WRITE_ONCE(qcom->current_role, next_role);
+			dwc3_qcom_update_role_pm(qcom, next_role);
+		} else {
+			dev_dbg(qcom->dev, "Failed to resume device: %d\n", ret);
+		}
 		return;
 	}
 
 	/* Publish the role before a later gadget restart consults it. */
 	WRITE_ONCE(qcom->current_role, next_role);
 	dwc3_qcom_vbus_override_enable(qcom, next_role == USB_ROLE_DEVICE);
-
-	if (qcom->role_pm_enabled) {
-		if (next_role == USB_ROLE_DEVICE && !qcom->device_pm_held) {
-			pm_runtime_get_noresume(qcom->dev);
-			qcom->device_pm_held = true;
-		} else if (next_role != USB_ROLE_DEVICE && qcom->device_pm_held) {
-			pm_runtime_put_noidle(qcom->dev);
-			qcom->device_pm_held = false;
-		}
-	}
+	dwc3_qcom_update_role_pm(qcom, next_role);
 
 	pm_runtime_mark_last_busy(qcom->dev);
 	pm_runtime_put_autosuspend(qcom->dev);
@@ -821,17 +869,28 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
 
+	scoped_guard(mutex, &qcom->role_lock)
+		WRITE_ONCE(qcom->pm_suspended, true);
+
 	ret = dwc3_pm_suspend(&qcom->dwc);
 	if (ret)
-		return ret;
+		goto err_resume_role;
 
 	ret = dwc3_qcom_suspend(qcom, wakeup);
 	if (ret)
-		return ret;
-
-	qcom->pm_suspended = true;
+		goto err_resume_dwc;
 
 	return 0;
+
+err_resume_dwc:
+	dwc3_pm_resume(&qcom->dwc);
+err_resume_role:
+	scoped_guard(mutex, &qcom->role_lock) {
+		if (!qcom->is_suspended)
+			dwc3_qcom_sync_vbus_override(qcom);
+		WRITE_ONCE(qcom->pm_suspended, false);
+	}
+	return ret;
 }
 
 static int dwc3_qcom_pm_resume(struct device *dev)
@@ -842,23 +901,34 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 	int ret;
 
 	ret = dwc3_qcom_resume(qcom, wakeup);
-	if (ret)
+	if (ret) {
+		scoped_guard(mutex, &qcom->role_lock)
+			WRITE_ONCE(qcom->pm_suspended, false);
 		return ret;
-
-	qcom->pm_suspended = false;
+	}
 
 	ret = dwc3_pm_resume(&qcom->dwc);
-	if (ret)
-		return ret;
+	scoped_guard(mutex, &qcom->role_lock) {
+		if (!ret && !qcom->is_suspended)
+			dwc3_qcom_sync_vbus_override(qcom);
+		WRITE_ONCE(qcom->pm_suspended, false);
+	}
 
-	return 0;
+	return ret;
 }
 
 static void dwc3_qcom_complete(struct device *dev)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
+	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	bool resume_needed;
 
 	dwc3_pm_complete(dwc);
+
+	scoped_guard(mutex, &qcom->role_lock)
+		resume_needed = qcom->device_pm_held && qcom->is_suspended;
+	if (resume_needed)
+		pm_runtime_resume(dev);
 }
 
 static int dwc3_qcom_prepare(struct device *dev)

@@ -5135,6 +5135,9 @@ static const struct of_device_id gs101_cmu_of_match[] = {
 		.compatible = "google,gs101-cmu-hsi1",
 		.data = &hsi1_cmu_info,
 	}, {
+		.compatible = "google,gs201-cmu-hsi1",
+		.data = &hsi1_cmu_info,
+	}, {
 		.compatible = "google,gs101-cmu-hsi2",
 		.data = &hsi2_cmu_info,
 	}, {

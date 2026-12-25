@@ -97,6 +97,13 @@ struct gs101_dpp *gs101_dpp_get(struct device *consumer,
 	return dpp ?: ERR_PTR(-EPROBE_DEFER);
 }
 
+void gs101_dpp_size(struct gs101_dpp *dpp, unsigned int *width,
+		    unsigned int *height)
+{
+	*width = dpp->boot_img_size & 0xffff;
+	*height = dpp->boot_img_size >> 16;
+}
+
 static u32 gs101_dpp_img_format(const struct drm_format_info *format)
 {
 	return format->has_alpha ? IMG_FORMAT_BGRA8888 : IMG_FORMAT_BGRX8888;
@@ -287,6 +294,7 @@ static void gs101_dpp_remove(struct platform_device *pdev)
 
 static const struct of_device_id gs101_dpp_of_match[] = {
 	{ .compatible = "google,gs101-dpp" },
+	{ .compatible = "google,gs201-dpp" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gs101_dpp_of_match);

@@ -644,6 +644,8 @@ patternProperties:
     description: Shenzhen Frida LCD Co., Ltd.
   "^friendlyarm,.*":
     description: Guangzhou FriendlyARM Computer Tech Co., Ltd
+  "^fpc,.*":
+    description: Fingerprint Cards AB
   "^fsl,.*":
     description: Freescale Semiconductor
   "^fujitsu,.*":
@@ -1182,6 +1184,8 @@ patternProperties:
     description: Macronix International Co., Ltd.
   "^myir,.*":
     description: MYIR Tech Limited
+  "^nanosic,.*":
+    description: Nanosic Technologies
   "^national,.*":
     description: National Semiconductor
   "^neardi,.*":
@@ -1245,6 +1249,8 @@ patternProperties:
     deprecated: true
   "^nutsboard,.*":
     description: NutsBoard
+  "^nuvolta,.*":
+    description: Nuvolta Technologies (Hefei) Co., Ltd.
   "^nuvoton,.*":
     description: Nuvoton Technology Corporation
   "^nvd,.*":

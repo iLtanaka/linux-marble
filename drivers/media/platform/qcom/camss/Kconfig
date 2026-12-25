@@ -9,3 +9,16 @@ config VIDEO_QCOM_CAMSS
 	select V4L2_FWNODE
 	select GENERIC_PHY
 	imply PHY_QCOM_MIPI_CSI2
+
+config VIDEO_QCOM_CPAS_CDM
+	tristate "Qualcomm CPAS camera DMA manager"
+	depends on V4L_PLATFORM_DRIVERS
+	depends on (ARCH_QCOM && IOMMU_DMA) || COMPILE_TEST
+	help
+	  This is the CPAS camera DMA manager found on SM7250. It fetches
+	  command blocks from memory and writes them to camera registers;
+	  the SM7250 VFE write-master image addresses can only be
+	  programmed through it.
+
+	  Say Y or M here if you have a device with this block, together
+	  with the Qualcomm camera subsystem driver.

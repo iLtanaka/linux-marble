@@ -2,6 +2,7 @@
 // Copyright (c) 2022, The Linux Foundation. All rights reserved.
 
 #include <linux/cleanup.h>
+#include <linux/clk.h>
 #include <linux/export.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -10,10 +11,62 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 
+#ifdef CONFIG_PM_CLK
+#include <linux/pm_clock.h>
+#endif
+
 #include "lpass-macro-common.h"
 
 static DEFINE_MUTEX(lpass_codec_mutex);
 static enum lpass_codec_version lpass_codec_version;
+
+#ifdef CONFIG_PM_CLK
+static bool lpass_macro_uses_driver_clock_order(struct device *dev)
+{
+	return of_property_read_bool(dev->of_node, "qcom,driver-clock-order");
+}
+
+int lpass_macro_pm_clks_init(struct device *dev)
+{
+	int ret;
+
+	if (lpass_macro_uses_driver_clock_order(dev))
+		return 0;
+
+	ret = devm_pm_clk_create(dev);
+	if (ret)
+		return ret;
+	ret = of_pm_clk_add_clks(dev);
+	return ret < 0 ? ret : 0;
+}
+EXPORT_SYMBOL_GPL(lpass_macro_pm_clks_init);
+
+int lpass_macro_pm_clks_set(struct device *dev, struct clk * const *clks,
+			    unsigned int count, bool enable)
+{
+	unsigned int i;
+	int ret = 0;
+
+	if (!lpass_macro_uses_driver_clock_order(dev))
+		return enable ? pm_clk_resume(dev) : pm_clk_suspend(dev);
+
+	if (enable) {
+		for (i = 0; i < count; i++) {
+			ret = clk_prepare_enable(clks[i]);
+			if (ret)
+				goto disable;
+		}
+		return 0;
+	}
+
+	i = count;
+disable:
+	while (i)
+		clk_disable_unprepare(clks[--i]);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(lpass_macro_pm_clks_set);
+#endif
 
 struct lpass_macro *lpass_macro_pds_init(struct device *dev)
 {

@@ -144,10 +144,23 @@ static void vfe_disable_irq(struct vfe_device *vfe)
 	writel(0u, vfe->base + VFE_BUS_IRQn_MASK(vfe, 1));
 }
 
+#include "camss-vfe-680-iq.h"
+#include "camss-vfe-680-pix.h"
+
 static void vfe_wm_update(struct vfe_device *vfe, u8 rdi, u32 addr,
 			  struct vfe_line *line)
 {
 	u8 wm = RDI_WM(rdi);
+
+	if (vfe->camss->ife680_pix && !vfe_is_lite(vfe) && rdi == VFE_LINE_PIX) {
+		struct v4l2_pix_format_mplane *p =
+			&line->video_out.active_fmt.fmt.pix_mp;
+		vfe680_iq_queue(vfe, line);
+		writel(addr, vfe->base + VFE_BUS_IMAGE_ADDR(vfe, 0));
+		writel(addr + p->plane_fmt[0].bytesperline * p->height,
+		       vfe->base + VFE_BUS_IMAGE_ADDR(vfe, 1));
+		return;
+	}
 
 	writel(addr, vfe->base + VFE_BUS_IMAGE_ADDR(vfe, wm));
 }
@@ -159,6 +172,12 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 rdi, struct vfe_line *line)
 	u32 stride = pix->plane_fmt[0].bytesperline;
 	u32 cfg;
 	u8 wm;
+
+	if (vfe->camss->ife680_pix && !vfe_is_lite(vfe) && rdi == VFE_LINE_PIX) {
+		vfe_disable_irq(vfe);
+		vfe680_pix_start(vfe, line);
+		return;
+	}
 
 	cfg = VFE_BUS_IMAGE_CFG0_DATA(pix->height, stride);
 	wm = RDI_WM(rdi);
@@ -196,6 +215,23 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 rdi, struct vfe_line *line)
 static void vfe_wm_stop(struct vfe_device *vfe, u8 rdi)
 {
 	u8 wm = RDI_WM(rdi);
+
+	if (vfe->camss->ife680_pix && !vfe_is_lite(vfe) && rdi == VFE_LINE_PIX) {
+		u32 violation = readl(vfe->base +
+				      VFE_BUS_WR_IMAGE_VIOLATION_STATUS(vfe));
+		u32 overflow =
+			readl(vfe->base + VFE_BUS_WR_OVERFLOW_STATUS(vfe));
+
+		if (violation || overflow)
+			dev_warn(
+				vfe->camss->dev,
+				"IFE680 PIX image violation %#x overflow %#x\n",
+				violation, overflow);
+		writel(0, vfe->base + VFE_BUS_WRITE_CLIENT_CFG(vfe, 14));
+		writel(0, vfe->base + VFE_BUS_WRITE_CLIENT_CFG(vfe, 0));
+		writel(0, vfe->base + VFE_BUS_WRITE_CLIENT_CFG(vfe, 1));
+		return;
+	}
 
 	writel(0, vfe->base + VFE_BUS_WRITE_CLIENT_CFG(vfe, wm));
 }
@@ -237,7 +273,7 @@ const struct vfe_hw_ops vfe_ops_680 = {
 	.vfe_halt = vfe_halt,
 	.vfe_wm_start = vfe_wm_start,
 	.vfe_wm_stop = vfe_wm_stop,
-	.vfe_buf_done = vfe_buf_done,
+	.vfe_buf_done = vfe680_iq_done,
 	.vfe_wm_update = vfe_wm_update,
 	.reg_update = vfe_reg_update,
 	.reg_update_clear = vfe_reg_update_clear,
