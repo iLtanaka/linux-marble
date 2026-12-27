@@ -948,6 +948,16 @@ static int haptics_upload_effect(struct input_dev *dev,
 		priv->vmax_mv = h->vmax_mv;
 		return 0;
 
+	case FF_RUMBLE:
+		haptics_clear_effect(h, priv);
+		level = max(effect->u.rumble.strong_magnitude,
+			    effect->u.rumble.weak_magnitude);
+		priv->amplitude = (u8)mult_frac(level, 255, 0xFFFF);
+		priv->length_ms = effect->replay.length;
+		priv->mode = HAPTICS_DIRECT_PLAY;
+		priv->vmax_mv = h->vmax_mv;
+		return 0;
+
 	case FF_PERIODIC: {
 		/*
 		 * FF_RUMBLE effect is converted to FF_PERIODIC/FF_SINE and play
@@ -1248,7 +1258,9 @@ static int qcom_haptics_probe(struct platform_device *pdev)
 	h->input = input;
 
 	input_set_capability(input, EV_FF, FF_CONSTANT);
+	input_set_capability(input, EV_FF, FF_RUMBLE);
 	input_set_capability(input, EV_FF, FF_PERIODIC);
+	input_set_capability(input, EV_FF, FF_SINE);
 	input_set_capability(input, EV_FF, FF_CUSTOM);
 	input_set_capability(input, EV_FF, FF_GAIN);
 

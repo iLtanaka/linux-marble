@@ -8,6 +8,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/media/video-interfaces.h>
@@ -208,7 +209,6 @@
 		ramoops@a7000000 {
 			compatible = "ramoops";
 			reg = <0x0 0xa7000000 0x0 0x400000>;
-			record-size = <0x200000>;
 			pmsg-size = <0x200000>;
 			console-size = <0x200000>;
 			no-map;
@@ -408,6 +408,7 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
 		};
 
 		/* panel vci: stock 3.0 V */
@@ -416,6 +417,7 @@
 			regulator-min-microvolt = <3000000>;
 			regulator-max-microvolt = <3000000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
 		};
 	};
 
@@ -428,12 +430,16 @@
 		compatible = "qcom,pm8350-rpmh-regulators";
 		qcom,pmic-id = "d";
 
-		/* panel vddd: stock 1.2 V */
+		/*
+		 * panel vddd: stock dsi_panel_pwr_supply_0b_m16t uses 1.250 V.
+		 * PM8350B L1 NLDO uses 8 mV steps (1248 mV and 1256 mV bracket 1250 mV).
+		 */
 		pm8350b_l1: ldo1 {
 			regulator-name = "pm8350b_l1";
-			regulator-min-microvolt = <1200000>;
-			regulator-max-microvolt = <1200000>;
+			regulator-min-microvolt = <1248000>;
+			regulator-max-microvolt = <1256000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
 		};
 	};
 
@@ -506,7 +512,7 @@
 };
 
 &iris {
-	status = "okay";
+	status = "disabled";
 
 	/*
 	 * VPU2 reads the encoder ARP buffer through the secure non-pixel stream
@@ -530,7 +536,7 @@
 	status = "okay";
 
 	panel@0 {
-		compatible = "xiaomi,marble-m16t-36-02-0a";
+		compatible = "xiaomi,marble-m16t-36-0d-0b";
 		reg = <0>;
 
 		/* stock: qcom,platform-reset-gpio = <&tlmm 0 0> */
@@ -637,12 +643,12 @@
 	qcom,gsi-loader = "self";
 	memory-region = <&ipa_fw_mem>;
 	firmware-name = "qcom/sm8475/xiaomi/marble/ipa_fws.mdt";
-	status = "okay";
+	status = "disabled";
 };
 
 &remoteproc_mpss {
 	firmware-name = "qcom/sm8475/xiaomi/marble/modem.mdt";
-	status = "okay";
+	status = "disabled";
 };
 
 &remoteproc_slpi {
@@ -697,6 +703,7 @@
 		vdd-l5-supply = <&pm8350c_s1>;
 		vdd-l6-supply = <&pm8350c_bob>;
 		vdd-l7-supply = <&pm8350c_bob>;
+		status = "disabled";
 
 		regulators {
 			pm8008i_l1: ldo1 {
@@ -793,6 +800,19 @@
 	qcom,vmax-microvolt = <1450000>;
 	qcom,lra-period-us = <5882>;
 	status = "okay";
+};
+
+&pm8350c_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_TORCH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <4>;
+		led-max-microamp = <400000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
 };
 
 &pm8350c_gpios {
